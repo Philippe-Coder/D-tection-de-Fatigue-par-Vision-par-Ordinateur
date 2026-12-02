@@ -32,7 +32,9 @@ def build_parser() -> argparse.ArgumentParser:
     _common(gui)
     gui.add_argument("--start", action="store_true", help="démarre la surveillance tout de suite")
     gui.add_argument("--minimized", action="store_true",
-                     help="démarre réduit dans la zone de notification")
+                     help="démarre la surveillance, réduit dans la zone de notification")
+    gui.add_argument("--tray", action="store_true",
+                     help="attend dans la zone de notification, sans démarrer la surveillance")
 
     run = sub.add_parser("run", help="surveillance dans le terminal, sans fenêtre")
     _common(run)
@@ -53,6 +55,12 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate.add_argument("--no-cnn", action="store_true")
     evaluate.add_argument("--replay", metavar="CSV",
                           help="rejoue un enregistrement dans le code actuel, sans caméra")
+
+    auto = sub.add_parser("autostart", help="démarrage automatique avec Windows")
+    auto.add_argument("action", choices=["on", "off", "status"], nargs="?", default="status")
+    auto.add_argument("-p", "--profile", choices=list(PROFILES), default=DEFAULT_PROFILE)
+    auto.add_argument("--no-monitoring", action="store_true",
+                      help="lance l'application sans démarrer la surveillance (caméra éteinte)")
 
     sub.add_parser("profiles", help="liste les profils disponibles")
     doctor = sub.add_parser("doctor", help="vérifie la caméra et les modèles")
@@ -213,6 +221,27 @@ def cmd_doctor(args) -> int:
     return 0 if ok else 1
 
 
+def cmd_autostart(args) -> int:
+    from . import autostart
+
+    if not autostart.supported():
+        print("Le démarrage automatique n'est disponible que sous Windows.")
+        return 1
+    if args.action == "on":
+        command = autostart.enable(args.profile, monitoring=not args.no_monitoring)
+        mode = ("en attente dans la zone de notification, caméra éteinte" if args.no_monitoring
+                else "surveillance active dès l'ouverture de session")
+        print(f"Démarrage automatique activé ({mode}).\n  {command}")
+    elif args.action == "off":
+        removed = autostart.disable()
+        print("Démarrage automatique désactivé." if removed
+              else "Le démarrage automatique n'était pas activé.")
+    else:
+        command = autostart.current()
+        print(f"Activé :\n  {command}" if command else "Désactivé.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     command = args.command or "gui"
@@ -226,6 +255,7 @@ def main(argv: list[str] | None = None) -> int:
             port=getattr(args, "port", DEFAULT_PORT),
             autostart=getattr(args, "start", False),
             minimized=getattr(args, "minimized", False),
+            tray=getattr(args, "tray", False),
             use_cnn=not getattr(args, "no_cnn", False),
         )
     if command == "run":
@@ -236,6 +266,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_profiles(args)
     if command == "doctor":
         return cmd_doctor(args)
+    if command == "autostart":
+        return cmd_autostart(args)
     if command == "evaluate":
         from .evaluation import replay, run
 

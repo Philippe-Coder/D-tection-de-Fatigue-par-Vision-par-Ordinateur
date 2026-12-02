@@ -14,6 +14,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
 from . import __version__
+from . import autostart as startup
 from .analyzer import (ABSENT, ATTENTIF, CALIBRATION, DISTRAIT, FATIGUE, HEAD_BACK_DEG,
                        HEAD_TILT_DEG, SOMNOLENT, TOO_CLOSE_CM)
 from .config import APP_NAME, DEFAULT_PORT, PROFILES
@@ -414,6 +415,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._tray_state = None
         self._quitting = False
         self._tray_hint_shown = False
+        self._port = port if port != DEFAULT_PORT else None
 
         self.engine = Engine(profile, camera, sound_enabled=sound,
                              on_update=self._on_engine_update,
@@ -570,6 +572,11 @@ class MainWindow(QtWidgets.QMainWindow):
         menu = QtWidgets.QMenu()
         menu.addAction("Afficher le tableau de bord", self.show_window)
         self.tray_toggle = menu.addAction("Démarrer la surveillance", self.toggle)
+        if startup.supported():
+            self.autostart_action = menu.addAction("Démarrer avec Windows")
+            self.autostart_action.setCheckable(True)
+            self.autostart_action.setChecked(startup.current() is not None)
+            self.autostart_action.toggled.connect(self._autostart_toggled)
         menu.addSeparator()
         menu.addAction("Quitter", self.quit)
         self.tray.setContextMenu(menu)
@@ -635,6 +642,16 @@ class MainWindow(QtWidgets.QMainWindow):
         self.engine.sound_enabled = on
         self.sound_btn.setText("Son activé" if on else "Son coupé")
 
+    def _autostart_toggled(self, on: bool) -> None:
+        try:
+            if on:
+                startup.enable(self.profile_box.currentData(), port=self._port)
+            else:
+                startup.disable()
+        except OSError as exc:
+            self.tray.showMessage(APP_NAME, f"Réglage impossible : {exc}",
+                                  QtWidgets.QSystemTrayIcon.Warning, 5000)
+
     def _on_remote(self, command: str) -> None:
         if command == "show":
             self.show_window()
@@ -642,6 +659,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.start()
         elif command == "stop":
             self.stop()
+        elif command == "quit":
+            self.quit()
         elif command == "recalibrate":
             self.engine.recalibrate()
 
@@ -807,6 +826,29 @@ class MainWindow(QtWidgets.QMainWindow):
         QtWidgets.QApplication.quit()
 
 
+def _hand_over_to_running_instance(port: int, show: bool) -> bool:
+    """Vrai si Fatigue Guard tourne déjà sur ce port (on lui passe la main).
+
+    Évite deux instances qui se disputeraient la caméra, par exemple quand on
+    lance l'application à la main alors que Windows l'a déjà démarrée.
+    """
+    import json
+    import urllib.request
+
+    base = f"http://127.0.0.1:{port}"
+    try:
+        with urllib.request.urlopen(f"{base}/status", timeout=0.7) as response:
+            if json.loads(response.read()).get("app") != "fatigue-guard":
+                return False
+        if show:
+            request = urllib.request.Request(f"{base}/show", method="POST",
+                                             headers={"X-Fatigue-Guard": "1"})
+            urllib.request.urlopen(request, timeout=0.7).close()
+        return True
+    except (OSError, ValueError):
+        return False
+
+
 def _register_windows_identity() -> None:
     """Donne à Windows le vrai nom de l'application.
 
@@ -835,7 +877,9 @@ def _register_windows_identity() -> None:
 
 def run_gui(profile: str = "bureau", camera: int = 0, sound: bool = True,
             port: int = DEFAULT_PORT, autostart: bool = False, minimized: bool = False,
-            use_cnn: bool = True) -> int:
+            use_cnn: bool = True, tray: bool = False) -> int:
+    if _hand_over_to_running_instance(port, show=not (minimized or tray)):
+        return 0
     _register_windows_identity()
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv[:1])
     app.setApplicationName(APP_NAME)
@@ -854,7 +898,7 @@ def run_gui(profile: str = "bureau", camera: int = 0, sound: bool = True,
     window._profile_changed()
     if minimized:
         autostart = True
-    else:
+    elif not tray:
         window.show()
     if autostart:
         QtCore.QTimer.singleShot(200, window.start)

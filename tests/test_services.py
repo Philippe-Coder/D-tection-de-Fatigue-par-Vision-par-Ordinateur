@@ -1,5 +1,6 @@
 """Tests du serveur local, de l'historique et du moteur (sans caméra)."""
 import json
+import sys
 import urllib.error
 import urllib.request
 
@@ -101,3 +102,35 @@ def test_engine_status_is_json_ready_before_start():
     assert status["profile"] == "conduite"
     assert status["recent_alerts"] == []
     json.dumps(status)
+
+
+# ------------------------------------------------------- démarrage automatique
+def test_autostart_command_is_windowless_and_quoted():
+    from fatigue_guard import autostart
+
+    command = autostart.build_command("etude")
+    assert command.startswith('"') and '" -m fatigue_guard gui --minimized --profile etude' in command
+    quiet = autostart.build_command("bureau", monitoring=False, port=8766)
+    assert quiet.endswith("gui --tray --profile bureau --port 8766")
+    assert "--minimized" not in quiet
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="registre Windows")
+def test_autostart_roundtrip(monkeypatch):
+    from fatigue_guard import autostart
+
+    monkeypatch.setattr(autostart, "ENTRY", "FatigueGuardTestOnly")
+    assert autostart.current() is None
+    command = autostart.enable("conduite")
+    try:
+        assert autostart.current() == command
+    finally:
+        assert autostart.disable() is True
+    assert autostart.current() is None
+    assert autostart.disable() is False
+
+
+def test_quit_is_an_accepted_command(server):
+    _, received = server
+    assert _post("/quit", {"X-Fatigue-Guard": "1"}).status == 200
+    assert received == ["quit"]

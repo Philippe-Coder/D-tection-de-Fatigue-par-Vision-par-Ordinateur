@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from . import __version__
 from .config import DEFAULT_PORT
 
-COMMANDS = ("start", "stop", "show", "recalibrate")
+COMMANDS = ("start", "stop", "show", "recalibrate", "quit")
 EXTENSION_ORIGINS = ("chrome-extension://", "moz-extension://")
 
 

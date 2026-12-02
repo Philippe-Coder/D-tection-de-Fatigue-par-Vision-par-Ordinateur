@@ -79,6 +79,20 @@ fatigue-guard profiles                     # liste des profils
 
 Options communes à `gui` et `run` : `--profile`, `--camera N`, `--no-sound`, `--no-cnn`, `--port`.
 
+### Démarrage automatique avec Windows
+
+```powershell
+fatigue-guard autostart on                    # surveillance active dès l'ouverture de session
+fatigue-guard autostart on --profile etude    # avec un autre profil
+fatigue-guard autostart on --no-monitoring    # en attente dans la zone de notification, caméra éteinte
+fatigue-guard autostart status
+fatigue-guard autostart off
+```
+
+L'application démarre sans fenêtre, dans la zone de notification. Le réglage est aussi accessible par un clic droit sur son icône (« Démarrer avec Windows »). Il ne concerne que votre compte utilisateur et ne demande pas de droits administrateur.
+
+Si l'application tourne déjà, la relancer n'ouvre pas une seconde instance : elle affiche simplement la fenêtre existante.
+
 ### Test guidé
 
 `fatigue-guard evaluate` vous fait prendre dix poses (yeux fermés, tête en arrière, tête sur l'épaule, bâillement…), signalées par des bips pour celles où vos yeux sont fermés. Il affiche pour chacune si elle a été détectée, et enregistre les mesures chiffrées (aucune image) dans `~/.fatigue_guard/evaluations/`. Ce fichier sert à régler les seuils sur votre visage, votre caméra et votre éclairage.
