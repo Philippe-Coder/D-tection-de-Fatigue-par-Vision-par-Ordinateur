@@ -49,15 +49,15 @@ Ces signaux sont combinés en un **score de vigilance de 0 à 100** et un état 
 
 ### Avec l'installateur Windows (recommandé)
 
-Téléchargez `FatigueGuard-Setup-1.1.0.exe` et lancez-le. Aucun prérequis : Python, les modèles et toutes les bibliothèques sont inclus, rien n'est téléchargé au premier lancement.
+**[⬇ Télécharger la dernière version](https://github.com/Philippe-Coder/D-tection-de-Fatigue-par-Vision-par-Ordinateur/releases/latest)**, puis lancez `FatigueGuard-Setup-<version>.exe`. Aucun prérequis : Python, les modèles et toutes les bibliothèques sont inclus, rien n'est téléchargé au premier lancement.
 
 - **Sans droits administrateur** : l'installation se fait pour votre compte (`%LOCALAPPDATA%\Programs\Fatigue Guard`). L'assistant propose aussi une installation pour tous les utilisateurs.
 - **Options** : raccourci sur le bureau, démarrage avec Windows, commande `fatigue-guard` dans le terminal (cochée par défaut).
 - **Mise à jour** : lancez simplement la nouvelle version par-dessus. L'application ouverte est fermée proprement (caméra libérée, session enregistrée), et vos réglages et votre historique sont conservés.
 - **Désinstallation** : *Paramètres → Applications*. Elle retire le démarrage automatique et l'entrée du PATH, puis vous demande si vous voulez aussi supprimer vos données (`~/.fatigue_guard`), avec *Non* comme réponse par défaut.
-- **Installation silencieuse** (parc informatique) : `FatigueGuard-Setup-1.1.0.exe /VERYSILENT /TASKS="startup,addtopath"`.
+- **Installation silencieuse** (parc informatique) : `FatigueGuard-Setup-<version>.exe /VERYSILENT /TASKS="startup,addtopath"`.
 
-> **Avertissement SmartScreen** : l'installateur n'est pas encore signé numériquement, donc Windows affiche « Windows a protégé votre ordinateur » au premier lancement. Cliquez sur *Informations complémentaires*, puis *Exécuter quand même*. Le fichier `.sha256` publié à côté permet de vérifier son intégrité : `Get-FileHash FatigueGuard-Setup-1.1.0.exe`.
+> **Avertissement SmartScreen** : l'installateur n'est pas encore signé numériquement, donc Windows affiche « Windows a protégé votre ordinateur » au premier lancement. Cliquez sur *Informations complémentaires*, puis *Exécuter quand même*. Le fichier `.sha256` publié à côté permet de vérifier son intégrité : `Get-FileHash FatigueGuard-Setup-<version>.exe`.
 
 Vérifiez l'installation, sans caméra : `fatigue-guard selftest`.
 
@@ -149,10 +149,17 @@ Quand la surveillance tourne, fermer la fenêtre la laisse active en arrière-pl
 
 L'extension lit l'état de l'application et l'affiche dans la barre d'état (par exemple `87 % Attentif`). Elle peut démarrer et arrêter la surveillance, et relaie les alertes en notifications.
 
+Téléchargez `fatigue-guard-<version>.vsix` depuis la [dernière version](https://github.com/Philippe-Coder/D-tection-de-Fatigue-par-Vision-par-Ordinateur/releases/latest), puis installez-le :
+
+```powershell
+code --install-extension fatigue-guard-<version>.vsix
+```
+
+Ou construisez-le depuis les sources :
+
 ```powershell
 cd vscode-extension
 npx @vscode/vsce package
-code --install-extension fatigue-guard-1.1.0.vsix
 ```
 
 Si l'application a été installée avec l'installateur Windows, l'extension la trouve toute seule. Sinon, indiquez dans les réglages de VS Code le chemin de la commande si elle n'est pas dans le `PATH` :
