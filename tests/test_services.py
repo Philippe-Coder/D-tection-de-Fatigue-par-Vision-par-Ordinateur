@@ -115,6 +115,19 @@ def test_autostart_command_is_windowless_and_quoted():
     assert "--minimized" not in quiet
 
 
+def test_autostart_command_for_installed_version(monkeypatch, tmp_path):
+    from fatigue_guard import autostart
+
+    # Version installée : sys.executable est fatigue-guard.exe (console) ;
+    # l'ouverture de session doit lancer FatigueGuard.exe (sans console), à côté.
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "Fatigue Guard" / "fatigue-guard.exe"))
+    command = autostart.build_command("etude")
+    expected = tmp_path / "Fatigue Guard" / "FatigueGuard.exe"
+    assert command == f'"{expected}" gui --minimized --profile etude'
+    assert "-m fatigue_guard" not in command
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="registre Windows")
 def test_autostart_roundtrip(monkeypatch):
     from fatigue_guard import autostart
@@ -134,3 +147,46 @@ def test_quit_is_an_accepted_command(server):
     _, received = server
     assert _post("/quit", {"X-Fatigue-Guard": "1"}).status == 200
     assert received == ["quit"]
+
+
+# ------------------------------------------------------- commande quit (installateur)
+def test_cli_quit_when_nothing_is_running(capsys):
+    from fatigue_guard.cli import main
+
+    assert main(["quit", "--port", "8793", "--timeout", "1"]) == 0
+    assert "pas ouvert" in capsys.readouterr().out
+
+
+def test_cli_quit_closes_the_running_app():
+    from fatigue_guard.cli import main
+
+    srv = StatusServer(dict, 8794)
+
+    def on_command(name):
+        if name == "quit":  # comme l'application : le serveur s'arrête en quittant
+            import threading
+
+            threading.Thread(target=srv.stop, daemon=True).start()
+
+    srv._on_command = on_command
+    assert srv.start()
+    try:
+        assert main(["quit", "--port", "8794", "--timeout", "5"]) == 0
+    finally:
+        srv.stop()
+
+
+def test_aborted_client_is_not_logged(server, capsys):
+    srv, _ = server
+    # Un client qui coupe la connexion (délai dépassé) : rien dans le journal…
+    try:
+        raise ConnectionAbortedError(10053, "connexion abandonnée")
+    except ConnectionAbortedError:
+        srv._httpd.handle_error(None, ("127.0.0.1", 1))
+    assert capsys.readouterr().err == ""
+    # … mais une vraie erreur reste signalée.
+    try:
+        raise ValueError("bogue")
+    except ValueError:
+        srv._httpd.handle_error(None, ("127.0.0.1", 1))
+    assert "ValueError" in capsys.readouterr().err

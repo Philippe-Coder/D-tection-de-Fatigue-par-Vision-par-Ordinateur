@@ -1,4 +1,4 @@
-"""Ligne de commande : `fatigue-guard [gui|run|stats|train|profiles|doctor]`."""
+"""Ligne de commande : `fatigue-guard [gui|run|stats|train|profiles|doctor|quit|selftest]`."""
 from __future__ import annotations
 
 import argparse
@@ -67,6 +67,13 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("profiles", help="liste les profils disponibles")
     doctor = sub.add_parser("doctor", help="vérifie la caméra et les modèles")
     doctor.add_argument("-c", "--camera", type=int, default=0)
+
+    quit_ = sub.add_parser("quit", help="ferme l'application si elle est ouverte")
+    quit_.add_argument("--port", type=int, default=DEFAULT_PORT)
+    quit_.add_argument("--timeout", type=float, default=8.0,
+                       help="attente maximale de la fermeture, en secondes")
+
+    sub.add_parser("selftest", help="vérifie l'installation sans caméra (modèles, détection)")
     return parser
 
 
@@ -229,6 +236,94 @@ def cmd_doctor(args) -> int:
     return 0 if ok else 1
 
 
+def cmd_quit(args) -> int:
+    """Demande à l'instance ouverte de se fermer (utilisé aussi par l'installateur)."""
+    import json
+    import urllib.request
+
+    base = f"http://127.0.0.1:{args.port}"
+
+    def running() -> bool:
+        try:
+            with urllib.request.urlopen(f"{base}/status", timeout=1.0) as resp:
+                return json.load(resp).get("app") == "fatigue-guard"
+        except Exception:
+            return False
+
+    if not running():
+        print("Fatigue Guard n'est pas ouvert.")
+        return 0
+    request = urllib.request.Request(f"{base}/quit", data=b"", method="POST",
+                                     headers={"X-Fatigue-Guard": "1"})
+    try:
+        urllib.request.urlopen(request, timeout=2.0).close()
+    except Exception as exc:
+        print(f"Impossible de fermer Fatigue Guard : {exc}")
+        return 1
+    deadline = time.monotonic() + args.timeout
+    while time.monotonic() < deadline:
+        if not running():
+            print("Fatigue Guard est fermé.")
+            return 0
+        time.sleep(0.2)
+    print("Fatigue Guard ne s'est pas fermé à temps.")
+    return 1
+
+
+def cmd_selftest(args) -> int:
+    """Contrôle de l'installation sans caméra : modèles, MediaPipe, CNN, Qt."""
+    import numpy as np
+
+    failures = 0
+
+    def check(name: str, func) -> None:
+        nonlocal failures
+        try:
+            detail = func()
+            print(f"[OK] {name}" + (f" : {detail}" if detail else ""))
+        except Exception as exc:
+            failures += 1
+            print(f"[ERREUR] {name} : {exc}")
+
+    def face_model():
+        from .detector import FaceDetector, ensure_face_model
+
+        path = ensure_face_model()
+        detector = FaceDetector()
+        try:
+            frame = np.full((480, 640, 3), 128, np.uint8)  # image synthétique
+            detector.detect(frame, 0)
+        finally:
+            detector.close()
+        return str(path)
+
+    def eye_cnn():
+        from .eye_cnn import EyeStateCNN, find_model
+
+        path = find_model()
+        if path is None:
+            return "absent (facultatif)"
+        if EyeStateCNN.load() is None:
+            raise RuntimeError(f"chargement impossible : {path}")
+        return str(path)
+
+    def qt():
+        from PySide6 import QtWidgets
+        from PySide6 import __version__ as pyside
+
+        # Charge le module graphique de Windows sans rien afficher.
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(["fatigue-guard"])
+        return f"PySide6 {pyside}, plateforme {app.platformName()}"
+
+    print(f"fatigue-guard {__version__} · Python {sys.version.split()[0]}"
+          + (" · version installée" if getattr(sys, "frozen", False) else ""))
+    check("Modèle de visage", face_model)
+    check("CNN des yeux", eye_cnn)
+    check("Interface", qt)
+    print("Tout est en ordre." if not failures else f"{failures} problème(s) détecté(s).")
+    return 0 if not failures else 1
+
+
 def cmd_autostart(args) -> int:
     from . import autostart
 
@@ -276,6 +371,10 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_doctor(args)
     if command == "autostart":
         return cmd_autostart(args)
+    if command == "quit":
+        return cmd_quit(args)
+    if command == "selftest":
+        return cmd_selftest(args)
     if command == "evaluate":
         from .evaluation import replay, run
 

@@ -2,9 +2,12 @@
 // dans la barre d'état. Aucune image ne transite ici, seulement des chiffres.
 const vscode = require('vscode');
 const http = require('http');
+const fs = require('fs');
+const path = require('path');
 const { spawn } = require('child_process');
 
 const POLL_MS = 1500;
+const DEFAULT_COMMAND = 'fatigue-guard';
 const ICONS = {
   ATTENTIF: '$(eye)',
   CALIBRATION: '$(sync~spin)',
@@ -146,6 +149,22 @@ async function command(name) {
   }
 }
 
+// Réglage laissé par défaut : on préfère la version installée (installateur
+// Windows), lancée sans console, puis la commande « fatigue-guard » du PATH.
+function resolveCommand() {
+  const configured = config().get('command', DEFAULT_COMMAND).trim() || DEFAULT_COMMAND;
+  if (configured !== DEFAULT_COMMAND || process.platform !== 'win32') return configured;
+  const roots = [
+    process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs'),
+    process.env.ProgramFiles,
+  ].filter(Boolean);
+  for (const root of roots) {
+    const installed = path.join(root, 'Fatigue Guard', 'FatigueGuard.exe');
+    if (fs.existsSync(installed)) return installed;
+  }
+  return configured;
+}
+
 async function start() {
   const status = await poll();
   if (status) {
@@ -156,7 +175,7 @@ async function start() {
   launching = true;
   render(null);
 
-  const exe = config().get('command', 'fatigue-guard');
+  const exe = resolveCommand();
   const profile = config().get('profile', 'bureau');
   const port = config().get('port', 8765);
   const quoted = /\s/.test(exe) && !exe.startsWith('"') ? `"${exe}"` : exe;

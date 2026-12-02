@@ -5,6 +5,7 @@ Il n'écoute que sur 127.0.0.1 et n'expose que des chiffres : jamais d'image.
 from __future__ import annotations
 
 import json
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -20,6 +21,13 @@ class _Server(ThreadingHTTPServer):
     # on l'interdit pour détecter proprement une instance déjà lancée.
     allow_reuse_address = False
     daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        # Un client qui abandonne la connexion (délai dépassé, onglet fermé)
+        # n'est pas une erreur de l'application : rien à journaliser.
+        if isinstance(sys.exc_info()[1], ConnectionError):
+            return
+        super().handle_error(request, client_address)
 
 
 class StatusServer:

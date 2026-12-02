@@ -2,7 +2,7 @@
   "name": "fatigue-guard",
   "displayName": "Fatigue Guard",
   "description": "Affiche votre niveau de vigilance dans la barre d'état et vous alerte en cas de fatigue ou de distraction.",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "publisher": "philippe-coder",
   "license": "MIT",
   "icon": "icon.png",
@@ -29,7 +29,7 @@
         "fatigueGuard.command": {
           "type": "string",
           "default": "fatigue-guard",
-          "description": "Commande (ou chemin complet) de l'application Fatigue Guard, par exemple C:\\projet\\.venv\\Scripts\\fatigue-guard.exe."
+          "description": "Commande (ou chemin complet) de l'application Fatigue Guard. Laissée à « fatigue-guard », la version installée par l'installateur Windows est trouvée automatiquement ; sinon, indiquez par exemple C:\\projet\\.venv\\Scripts\\fatigue-guard.exe."
         },
         "fatigueGuard.profile": {
           "type": "string",

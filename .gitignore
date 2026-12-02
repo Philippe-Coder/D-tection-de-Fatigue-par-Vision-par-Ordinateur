@@ -38,3 +38,6 @@ logs/
 vscode-extension/*.vsix
 vscode-extension/node_modules/
 .pytest_cache/
+
+# Outils de construction locaux (Inno Setup portable)
+.tools/

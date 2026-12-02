@@ -7,7 +7,9 @@ from pathlib import Path
 
 import numpy as np
 
-from .config import FACE_MODEL_URL, MODEL_DIR
+from .config import FACE_MODEL_URL, MODEL_DIR, PROJECT_MODELS
+
+FACE_MODEL_NAME = "face_landmarker.task"
 
 
 @dataclass
@@ -23,8 +25,11 @@ class Face:
 
 
 def ensure_face_model(progress=None) -> Path:
-    """Télécharge le modèle de visage au premier lancement (~3,6 Mo)."""
-    path = MODEL_DIR / "face_landmarker.task"
+    """Modèle de visage : celui livré avec l'application, sinon téléchargé (~3,6 Mo)."""
+    bundled = PROJECT_MODELS / FACE_MODEL_NAME
+    if bundled.exists() and bundled.stat().st_size > 1_000_000:
+        return bundled
+    path = MODEL_DIR / FACE_MODEL_NAME
     if path.exists() and path.stat().st_size > 1_000_000:
         return path
     MODEL_DIR.mkdir(parents=True, exist_ok=True)

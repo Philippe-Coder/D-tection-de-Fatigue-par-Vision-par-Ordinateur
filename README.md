@@ -47,6 +47,22 @@ Ces signaux sont combinés en un **score de vigilance de 0 à 100** et un état 
 
 ## Installation
 
+### Avec l'installateur Windows (recommandé)
+
+Téléchargez `FatigueGuard-Setup-1.1.0.exe` et lancez-le. Aucun prérequis : Python, les modèles et toutes les bibliothèques sont inclus, rien n'est téléchargé au premier lancement.
+
+- **Sans droits administrateur** : l'installation se fait pour votre compte (`%LOCALAPPDATA%\Programs\Fatigue Guard`). L'assistant propose aussi une installation pour tous les utilisateurs.
+- **Options** : raccourci sur le bureau, démarrage avec Windows, commande `fatigue-guard` dans le terminal (cochée par défaut).
+- **Mise à jour** : lancez simplement la nouvelle version par-dessus. L'application ouverte est fermée proprement (caméra libérée, session enregistrée), et vos réglages et votre historique sont conservés.
+- **Désinstallation** : *Paramètres → Applications*. Elle retire le démarrage automatique et l'entrée du PATH, puis vous demande si vous voulez aussi supprimer vos données (`~/.fatigue_guard`), avec *Non* comme réponse par défaut.
+- **Installation silencieuse** (parc informatique) : `FatigueGuard-Setup-1.1.0.exe /VERYSILENT /TASKS="startup,addtopath"`.
+
+> **Avertissement SmartScreen** : l'installateur n'est pas encore signé numériquement, donc Windows affiche « Windows a protégé votre ordinateur » au premier lancement. Cliquez sur *Informations complémentaires*, puis *Exécuter quand même*. Le fichier `.sha256` publié à côté permet de vérifier son intégrité : `Get-FileHash FatigueGuard-Setup-1.1.0.exe`.
+
+Vérifiez l'installation, sans caméra : `fatigue-guard selftest`.
+
+### Depuis les sources
+
 Prérequis : **Python 3.10 à 3.12** (version officielle de python.org) et une webcam.
 
 ```powershell
@@ -77,6 +93,8 @@ fatigue-guard run --profile etude          # dans le terminal, sans fenêtre
 fatigue-guard evaluate                     # test guidé posture par posture (2 min)
 fatigue-guard stats                        # historique des sessions
 fatigue-guard profiles                     # liste des profils
+fatigue-guard selftest                     # vérifie l'installation, sans caméra
+fatigue-guard quit                         # ferme l'application ouverte
 ```
 
 Options communes à `gui` et `run` : `--profile`, `--camera N`, `--no-sound`, `--no-cnn`, `--port`. Sans `--profile` ni `--camera`, ce sont les valeurs choisies dans les réglages qui s'appliquent.
@@ -134,10 +152,10 @@ L'extension lit l'état de l'application et l'affiche dans la barre d'état (par
 ```powershell
 cd vscode-extension
 npx @vscode/vsce package
-code --install-extension fatigue-guard-1.0.0.vsix
+code --install-extension fatigue-guard-1.1.0.vsix
 ```
 
-Puis, dans les réglages de VS Code, indiquez le chemin de la commande si elle n'est pas dans le `PATH` :
+Si l'application a été installée avec l'installateur Windows, l'extension la trouve toute seule. Sinon, indiquez dans les réglages de VS Code le chemin de la commande si elle n'est pas dans le `PATH` :
 
 ```json
 "fatigueGuard.command": "C:\\chemin\\du\\projet\\.venv\\Scripts\\fatigue-guard.exe"
@@ -206,6 +224,13 @@ fatigue_guard/
 │   └── window.py    fenêtre principale, zone de notification, lancement
 ├── cli.py         ligne de commande
 └── training.py    entraînement du CNN
+packaging/         installateur Windows
+├── build.ps1          construction complète en une commande
+├── fatigue_guard.spec PyInstaller : deux exécutables, modèles inclus
+├── installer.iss      Inno Setup : assistant, options, mise à jour, désinstallation
+├── make_assets.py     icône et images de l'assistant, dessinées depuis le logo
+├── launcher.py        point d'entrée des exécutables (journal sans console)
+└── rthook_matplotlib.py remplace une dépendance de MediaPipe inutilisée (~50 Mo)
 vscode-extension/  extension VS Code
 browser-extension/ extension Chrome / Edge (Manifest V3)
 tests/             tests du cœur d'analyse (sans caméra)
@@ -218,6 +243,23 @@ tests/             tests du cœur d'analyse (sans caméra)
 | Inférence du CNN | ONNX + OpenCV DNN | aucune dépendance lourde à l'exécution |
 | Entraînement | PyTorch | uniquement pour entraîner, pas nécessaire pour utiliser |
 | Historique | SQLite | intégré à Python, un seul fichier local |
+| Version autonome | PyInstaller (mode dossier) | démarrage rapide, pas d'extraction temporaire, moins de faux positifs antivirus que le mode fichier unique |
+| Installateur | Inno Setup 7 (64 bits) | standard éprouvé, installation par utilisateur sans droits administrateur, thème clair/sombre de Windows |
+
+## Construire l'installateur
+
+Prérequis : l'environnement de développement (`.venv`) et [Inno Setup 7](https://jrsoftware.org/isinfo.php), installé normalement ou en version portable dans `.tools\InnoSetup`.
+
+```powershell
+pip install pyinstaller
+powershell -ExecutionPolicy Bypass -File packaging\build.ps1
+```
+
+Le script dessine l'icône et les images de l'assistant, construit `dist\FatigueGuard\` avec PyInstaller et vérifie cette version avec `selftest`, sans caméra. Il produit ensuite `dist\FatigueGuard-Setup-<version>.exe` et son empreinte `.sha256`. La version vient de `fatigue_guard/__init__.py`.
+
+Le dossier installé contient deux exécutables qui partagent les mêmes bibliothèques :
+- `FatigueGuard.exe`, l'application, sans console ; ses messages vont dans `~/.fatigue_guard/logs/app.log` ;
+- `fatigue-guard.exe`, la ligne de commande.
 
 ## Tests
 
@@ -234,6 +276,7 @@ Les tests simulent des scénarios complets (clignements normaux, micro-sommeil, 
 - **`pip install` échoue** : vérifiez que vous utilisez un Python officiel (`py -0p`), pas celui de MSYS2 ou du Microsoft Store.
 - **Fausses alertes** : cliquez sur *Recalibrer* en regardant l'écran normalement, et vérifiez que votre visage est bien éclairé.
 - **Port occupé** : lancez avec `--port 8766` et reportez ce port dans le réglage `fatigueGuard.port` de VS Code.
+- **La version installée ne démarre pas** : lancez `fatigue-guard selftest` dans un terminal et consultez `~/.fatigue_guard/logs/app.log`.
 
 ## Vie privée
 

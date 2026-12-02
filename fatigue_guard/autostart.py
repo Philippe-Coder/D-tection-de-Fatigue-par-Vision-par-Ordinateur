@@ -11,6 +11,7 @@ from pathlib import Path
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 ENTRY = "FatigueGuard"
+GUI_EXE = "FatigueGuard.exe"   # exécutable graphique de la version installée
 
 
 def supported() -> bool:
@@ -24,12 +25,15 @@ def build_command(profile: str = "bureau", monitoring: bool = True, port: int | 
     surveillance démarre tout de suite ; sinon l'application attend dans la
     zone de notification.
     """
-    exe = Path(sys.executable)
-    windowless = exe.with_name("pythonw.exe")
-    launcher = windowless if windowless.exists() else exe
     args = ["gui", "--minimized" if monitoring else "--tray", "--profile", profile]
     if port:
         args += ["--port", str(port)]
+    exe = Path(sys.executable)
+    if getattr(sys, "frozen", False):
+        # Version installée : l'exécutable graphique (sans console), à côté de la console.
+        return f'"{exe.with_name(GUI_EXE)}" ' + " ".join(args)
+    windowless = exe.with_name("pythonw.exe")
+    launcher = windowless if windowless.exists() else exe
     return f'"{launcher}" -m fatigue_guard ' + " ".join(args)
 
 

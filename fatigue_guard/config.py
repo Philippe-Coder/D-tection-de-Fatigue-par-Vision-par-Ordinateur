@@ -1,6 +1,7 @@
 """Profils d'utilisation et constantes globales."""
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -8,7 +9,14 @@ APP_NAME = "Fatigue Guard"
 DATA_DIR = Path.home() / ".fatigue_guard"
 MODEL_DIR = DATA_DIR / "models"
 DB_PATH = DATA_DIR / "history.db"
-PROJECT_MODELS = Path(__file__).resolve().parent.parent / "models"
+LOG_DIR = DATA_DIR / "logs"
+
+# Version installée (PyInstaller) : les modèles sont livrés avec l'application.
+FROZEN = bool(getattr(sys, "frozen", False))
+if FROZEN:
+    PROJECT_MODELS = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent)) / "models"
+else:
+    PROJECT_MODELS = Path(__file__).resolve().parent.parent / "models"
 
 DEFAULT_PORT = 8765
 
