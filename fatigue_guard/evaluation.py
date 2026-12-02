@@ -31,6 +31,8 @@ class Step:
     instruction: str
     expected: tuple[str, ...]   # une de ces alertes doit apparaître ; () = aucune alarme
     eyes_closed: bool = False
+    forbidden: tuple[str, ...] = ()   # ces marqueurs ne doivent PAS apparaître
+    optional: bool = False            # pose facultative (il faut un accessoire)
 
 
 STEPS = [
@@ -54,11 +56,25 @@ STEPS = [
          "d'un coup (2 ou 3 fois)", ("nodding",), True),
     Step("telephone", "Téléphone", "Tenez votre TÉLÉPHONE devant vous, comme pour lire un message",
          ("phone", "phone_seen")),
+    Step("baillement_cache", "Bâillement caché", "BÂILLEZ longuement, la MAIN devant la bouche",
+         ("yawn_counted",)),
+    Step("main_menton", "Main au menton", "Main sur la bouche ou le menton, comme pour RÉFLÉCHIR "
+         "(sans bâiller)", (), forbidden=("yawn_counted",)),
+    Step("lunettes", "Lunettes de soleil", "Mettez des LUNETTES DE SOLEIL (si vous n'en avez "
+         "pas, restez simplement face à l'écran)", ("eyes_hidden",), optional=True),
 ]
 
 FIELDS = ["t", "step", "phase", "face", "eye_mediapipe", "eye_cnn", "eye_fused", "ear", "ear3d",
           "mouth", "pitch_raw", "yaw_raw", "roll_raw", "pitch", "yaw", "roll", "gaze_h",
-          "distance_cm", "eyes_closed_s", "perclos", "state", "vigilance", "alerts", "phone"]
+          "distance_cm", "eyes_closed_s", "perclos", "state", "vigilance", "alerts", "phone",
+          "jaw", "hand_mouth", "eye_level", "eye_spread", "eyes_hidden"]
+
+
+def markers(snap) -> list[str]:
+    """Alertes de l'image, plus les signaux reconnus avant le délai d'alerte."""
+    return ([a.kind for a in snap.alerts] + (["phone_seen"] if snap.phone else [])
+            + (["hand_mouth_seen"] if snap.hand_mouth else [])
+            + (["eyes_hidden"] if snap.eyes_hidden else []))
 
 
 def _median(rows: list[dict], key: str):
@@ -92,8 +108,11 @@ def summarize(rows: list[dict]) -> list[dict]:
             if hits:
                 delay = max(0.0, float(hits[0]) - start)
         else:
-            detected = not any(k in kinds for k in SLEEP_ALERTS)
+            hold_kinds = {k for r in hold for k in r["alerts"].split("|") if k}
+            detected = not any(k in kinds for k in SLEEP_ALERTS) and not any(
+                k in hold_kinds for k in step.forbidden)
         summary.append({
+            "optional": step.optional,
             "step": step.key, "label": step.label,
             "face_pct": 100.0 * len(seen) / len(hold),
             "eye_mediapipe": _median(seen, "eye_mediapipe"), "eye_cnn": _median(seen, "eye_cnn"),
@@ -122,11 +141,11 @@ def run(profile: str = "etude", camera: int = 0, use_cnn: bool = True) -> int:
                "pitch": snap.pitch, "yaw": snap.yaw, "roll": snap.roll,
                "eyes_closed_s": snap.eyes_closed_s, "perclos": snap.perclos,
                "state": snap.state, "vigilance": snap.vigilance, "phone": int(snap.phone),
-               # « phone_seen » : téléphone reconnu, même avant la durée d'alerte du profil.
-               "alerts": "|".join([a.kind for a in snap.alerts]
-                                  + (["phone_seen"] if snap.phone else []))}
+               "hand_mouth": int(snap.hand_mouth), "eyes_hidden": int(snap.eyes_hidden),
+               "alerts": "|".join(markers(snap))}
         for key in ("eye_mediapipe", "eye_cnn", "eye_fused", "ear", "ear3d", "mouth",
-                    "pitch_raw", "yaw_raw", "roll_raw", "gaze_h", "distance_cm"):
+                    "pitch_raw", "yaw_raw", "roll_raw", "gaze_h", "distance_cm",
+                    "jaw", "eye_level", "eye_spread"):
             row[key] = s.get(key)
         rows.append(row)
 
@@ -222,10 +241,12 @@ def print_summary(console, summary: list[dict], title: str = "Résultat par post
             s["label"], f"{s['face_pct']:.0f} %", _fmt(s["eye_mediapipe"]),
             _fmt(s["eye_cnn"]), _fmt(s["pitch"], "{:+.0f}°"), _fmt(s["roll"], "{:+.0f}°"),
             _fmt(s["delay"], "{:.1f} s"), ", ".join(s["alerts"]) or "—",
-            "[green]détecté[/]" if s["detected"] else "[bold red]MANQUÉ[/]")
+            "[green]détecté[/]" if s["detected"]
+            else "[yellow]non vérifié[/]" if s.get("optional") else "[bold red]MANQUÉ[/]")
     console.print(table)
-    missed = sum(1 for s in summary if not s["detected"])
-    console.print(f"{len(summary) - missed}/{len(summary)} postures correctement traitées.")
+    counted = [s for s in summary if s["detected"] or not s.get("optional")]
+    missed = sum(1 for s in counted if not s["detected"])
+    console.print(f"{len(counted) - missed}/{len(counted)} postures correctement traitées.")
 
 
 def _num(value):
@@ -261,14 +282,18 @@ def replay_rows(path: Path, profile: str = "etude", fusion=None) -> list[dict]:
                     eye = fusion(mp, cnn)
                 else:
                     eye = _num(row["eye_fused"]) or 0.0
+                hand = row.get("hand_mouth")
                 metrics = FaceMetrics(
                     eye_closed=eye, mouth_open=_num(row["mouth"]) or 0.0,
                     pitch=_num(row["pitch_raw"]) or 0.0, yaw=_num(row["yaw_raw"]) or 0.0,
                     roll=_num(row["roll_raw"]) or 0.0, gaze_h=_num(row["gaze_h"]) or 0.0,
-                    distance_cm=_num(row["distance_cm"]) or 0.0)
+                    distance_cm=_num(row["distance_cm"]) or 0.0,
+                    jaw=_num(row.get("jaw")) or 0.0,
+                    eyes_hidden=row.get("eyes_hidden") == "1",
+                    hand_mouth=None if hand in (None, "") else hand == "1")
             phone = None if row.get("phone") in (None, "") else row["phone"] == "1"
             snap = analyzer.update(float(row["t"]), metrics, 1 if metrics else 0, phone)
-            kinds = [a.kind for a in snap.alerts] + (["phone_seen"] if phone else [])
+            kinds = markers(snap)
             if row["phase"] == "hold" and analyzer.total_yawns > yawns:
                 yawns = analyzer.total_yawns
                 kinds.append("yawn_counted")

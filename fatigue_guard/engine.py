@@ -23,6 +23,24 @@ from .storage import SessionRecorder
 UpdateCallback = Callable[[np.ndarray, Snapshot, "Face | None"], None]
 
 
+def _load_phone(progress):
+    from .objects import PhoneDetector
+    return PhoneDetector(progress=progress)
+
+
+def _load_hands(progress):
+    from .objects import HandDetector
+    return HandDetector(progress=progress)
+
+
+def _phone_seen(detector, frame_rgb) -> bool:
+    return bool(detector.detect(frame_rgb))
+
+
+def _hand_on_mouth(detector, frame_rgb, landmarks) -> bool:
+    return detector.covers_mouth(frame_rgb, landmarks)
+
+
 def open_camera(index: int) -> cv2.VideoCapture | None:
     backends = [cv2.CAP_DSHOW, cv2.CAP_ANY] if sys.platform == "win32" else [cv2.CAP_ANY]
     for backend in backends:
@@ -38,19 +56,20 @@ def open_camera(index: int) -> cv2.VideoCapture | None:
     return None
 
 
-class _PhoneWatcher:
-    """Cherche un téléphone quelques fois par seconde, dans un fil à part.
+class _Watcher:
+    """Lance un détecteur secondaire quelques fois par seconde, dans un fil à part.
 
-    La détection d'objets (~35 ms) ne doit pas retarder l'analyse des yeux,
+    Téléphone et mains (~20-40 ms) ne doivent pas retarder l'analyse des yeux,
     qui suit chaque image. Le dernier résultat connu est réutilisé entre deux
     recherches. En cas d'échec (modèle introuvable hors ligne), la recherche
     est simplement désactivée pour la session.
     """
 
-    EVERY_S = 0.33
-
-    def __init__(self, progress=None):
-        self._progress = progress
+    def __init__(self, name: str, factory: Callable, check: Callable, every_s: float = 0.33):
+        self._name = name
+        self._factory = factory      # () -> détecteur
+        self._check = check          # (détecteur, *args) -> bool
+        self.every_s = every_s
         self._detector = None
         self._pool: ThreadPoolExecutor | None = None
         self._future = None
@@ -61,15 +80,13 @@ class _PhoneWatcher:
     def ready(self) -> bool:
         if self._detector is None and not self.error:
             try:
-                from .objects import PhoneDetector
-
-                self._detector = PhoneDetector(progress=self._progress)
-                self._pool = ThreadPoolExecutor(1, thread_name_prefix="phone")
+                self._detector = self._factory()
+                self._pool = ThreadPoolExecutor(1, thread_name_prefix=self._name)
             except Exception as exc:  # hors ligne, modèle corrompu…
                 self.error = str(exc)
         return self._detector is not None
 
-    def update(self, now: float, frame_rgb: np.ndarray) -> bool | None:
+    def update(self, now: float, *args) -> bool | None:
         if self._future is not None and self._future.done():
             try:
                 self.seen = bool(self._future.result())
@@ -77,8 +94,8 @@ class _PhoneWatcher:
                 self.seen = None
             self._future = None
         if self._future is None and now >= self._next:
-            self._next = now + self.EVERY_S
-            self._future = self._pool.submit(self._detector.detect, frame_rgb)
+            self._next = now + self.every_s
+            self._future = self._pool.submit(self._check, self._detector, *args)
         return self.seen
 
     def close(self) -> None:
@@ -98,7 +115,7 @@ class Engine:
 
     def __init__(self, profile: str | Profile = "bureau", camera: int = 0, *,
                  sound_enabled: bool = True, record: bool = True, use_cnn: bool = True,
-                 use_phone: bool = True,
+                 use_phone: bool = True, use_hands: bool = True,
                  on_update: UpdateCallback | None = None,
                  on_error: Callable[[str], None] | None = None,
                  on_status: Callable[[str], None] | None = None):
@@ -110,6 +127,7 @@ class Engine:
         self.use_cnn = use_cnn
         self.use_phone = use_phone     # modifiable en cours de route (réglages)
         self.phone_error = ""
+        self.use_hands = use_hands     # main devant la bouche (bâillement caché)
         self.on_update = on_update
         self.on_error = on_error
         self.on_status = on_status
@@ -175,7 +193,8 @@ class Engine:
         detector = None
         recorder = None
         analyzer = None
-        phones = _PhoneWatcher(progress=self._say)
+        phones = _Watcher("phone", lambda: _load_phone(self._say), _phone_seen, 0.33)
+        hands = _Watcher("hands", lambda: _load_hands(self._say), _hand_on_mouth, 0.33)
         t_start = time.monotonic()
         try:
             self._say("Chargement du modèle de visage…")
@@ -186,6 +205,9 @@ class Engine:
                 self._say("Chargement de la détection du téléphone…")
                 phones.ready()
                 self.phone_error = phones.error
+            if self.use_hands:
+                self._say("Chargement de la détection des mains…")
+                hands.ready()
 
             self._say("Ouverture de la caméra…")
             cap = open_camera(self.camera)
@@ -259,10 +281,22 @@ class Engine:
                 else:
                     phones.seen = None   # pas de résultat périmé si on réactive
                 self.phone_error = phones.error
-                snap = analyzer.update(now, metrics, len(faces), phone)
+
                 if self.quality.due(now):
                     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
                     self.quality.update(now, gray, face.landmarks if face else None, self.fps)
+                if metrics is not None:
+                    # Dernière mesure des verres (prise toutes les 0,5 s), pour le test guidé.
+                    self.last_signals["eye_level"] = self.quality.metrics.get("eye_level")
+                    self.last_signals["eye_spread"] = self.quality.metrics.get("eye_spread")
+                    metrics.eyes_hidden = self.quality.sunglasses
+                    if self.use_hands and hands.ready():
+                        metrics.hand_mouth = hands.update(now, rgb, face.landmarks)
+                    else:
+                        hands.seen = None
+                    self.last_signals["jaw"] = metrics.jaw
+
+                snap = analyzer.update(now, metrics, len(faces), phone)
                 issue = self.quality.issue
                 snap.quality = issue.code if issue else ""
                 self.latest = snap
@@ -292,6 +326,7 @@ class Engine:
         finally:
             self.running = False
             phones.close()
+            hands.close()
             if recorder and analyzer:
                 recorder.close(analyzer, time.monotonic() - t_start)
             if cap is not None:

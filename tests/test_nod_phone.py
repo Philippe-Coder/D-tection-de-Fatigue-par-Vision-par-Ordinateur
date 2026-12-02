@@ -185,7 +185,7 @@ def test_phone_watcher_runs_in_background_and_reuses_last_result(monkeypatch):
     from fatigue_guard import objects
 
     monkeypatch.setattr(objects, "PhoneDetector", _StubDetector)
-    watcher = engine_mod._PhoneWatcher()
+    watcher = engine_mod._Watcher("phone", lambda: engine_mod._load_phone(None), engine_mod._phone_seen)
     assert watcher.ready()
     frame = np.zeros((48, 64, 3), np.uint8)
     assert watcher.update(0.0, frame) is None       # premier résultat pas encore connu
@@ -209,7 +209,7 @@ def test_phone_watcher_failure_disables_search_quietly(monkeypatch):
         raise RuntimeError("hors ligne")
 
     monkeypatch.setattr(objects, "PhoneDetector", broken)
-    watcher = engine_mod._PhoneWatcher()
+    watcher = engine_mod._Watcher("phone", lambda: engine_mod._load_phone(None), engine_mod._phone_seen)
     assert not watcher.ready()
     assert not watcher.ready()                      # pas de nouvel essai à chaque image
     assert watcher.error == "hors ligne"

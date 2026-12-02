@@ -82,7 +82,23 @@ NOD_EYES_CLOSED = 0.6    # part des images « yeux fermés » pendant la chute
 NOD_REST_S = 2.0         # fenêtre du niveau de repos
 NOD_REST_BACK_DEG = 8.0  # au repos, la tête ne doit pas être basculée en arrière
 NOD_REPEAT_S = 120.0     # deux hochements en 2 min : alarme
+# Yeux invisibles (lunettes de soleil) : on reconnaît le hochement à sa forme.
+# La tête tombe, puis se relève en sursaut, nettement plus vite ; un coup d'œil
+# au tableau de bord descend et remonte à la même vitesse.
+NOD_BLIND_DROP_DEG = 15.0
+NOD_BLIND_SNAP = 1.6     # vitesse de redressement / vitesse de chute
 PHONE_GRACE_S = 1.2      # le téléphone n'est cherché que ~3 fois par seconde
+
+# Bâillement caché derrière la main : la main couvre la bouche quelques
+# secondes, et au moins un indice d'ouverture (menton qui descend, bouche
+# encore lisible, yeux plissés) apparaît. Tousser est trop bref ; réfléchir,
+# la main sur la bouche, ne montre aucun de ces indices.
+COVER_MIN_S = 1.5
+COVER_MAX_S = 8.0
+COVER_GRACE_S = 0.8      # les mains ne sont cherchées que ~3 fois par seconde
+JAW_DROP = 0.12          # menton plus bas de 12 % que la référence calibrée
+COVER_EYES_S = 0.5       # yeux plissés au moins ce temps pendant l'épisode
+EYE_REBASE_S = 3.0       # référence des yeux reprise après le retrait des lunettes
 
 COOLDOWN = {"alarm": 2.5, "warn": 20.0, "info": 120.0}
 
@@ -91,8 +107,9 @@ class NodDetector:
     """Repère un hochement de somnolence dans la suite des angles de la tête.
 
     `update()` reçoit l'inclinaison (degrés, positive vers le bas, relative à
-    la calibration) et l'état des yeux ; il renvoie True à l'image où un
-    hochement complet (chute + redressement) vient d'être reconnu.
+    la calibration) et l'état des yeux (None s'il est illisible) ; il renvoie
+    True à l'image où un hochement complet (chute + redressement) vient
+    d'être reconnu.
     """
 
     def __init__(self):
@@ -102,8 +119,11 @@ class NodDetector:
         self._start = 0.0
         self._peak = 0.0
         self._t_peak = 0.0
+        self._t_leave = 0.0        # dernier instant encore près du point bas
+        self._drop: list[tuple[float, float]] = []   # trajectoire de la chute
         self._frames = 0
         self._closed = 0
+        self._known = 0
 
     def _rest_level(self, t: float, pitch: float) -> float:
         while self._hist and t - self._hist[0][0] > NOD_REST_S:
@@ -112,7 +132,8 @@ class NodDetector:
             return pitch
         return statistics.median(p for _, p in self._hist)
 
-    def update(self, t: float, pitch: float, eyes_closed: bool, roll: float = 0.0) -> bool:
+    def update(self, t: float, pitch: float, eyes_closed: bool | None,
+               roll: float = 0.0) -> bool:
         if self._phase == "idle":
             if pitch < -NOD_REST_BACK_DEG or abs(roll) > HEAD_TILT_DEG:
                 # Tête en arrière ou sur l'épaule : l'angle mesuré y saute de
@@ -122,28 +143,45 @@ class NodDetector:
             rest = self._rest_level(t, pitch)
             if pitch - rest > NOD_START_DEG and len(self._hist) >= 5:
                 self._phase, self._rest, self._start = "drop", rest, t
-                self._peak, self._t_peak = pitch, t
-                self._frames, self._closed = 1, int(eyes_closed)
+                self._peak, self._t_peak, self._t_leave = pitch, t, t
+                self._drop = [(t, pitch)]
+                self._frames = 1
+                self._known = int(eyes_closed is not None)
+                self._closed = int(bool(eyes_closed))
             else:
                 self._hist.append((t, pitch))
             return False
 
         if self._phase == "drop":
             self._frames += 1
-            self._closed += int(eyes_closed)
+            self._drop.append((t, pitch))
+            if eyes_closed is not None:
+                self._known += 1
+                self._closed += int(eyes_closed)
             if pitch > self._peak:
                 self._peak, self._t_peak = pitch, t
             amplitude = self._peak - self._rest
+            if pitch >= self._peak - 0.15 * amplitude:
+                self._t_leave = t
             recovered = pitch <= self._peak - NOD_RECOVER_FRAC * amplitude
             too_slow = (t - self._t_peak > NOD_RECOVER_MAX_S
                         or self._t_peak - self._start > NOD_DROP_MAX_S)
             if not (recovered or too_slow):
                 return False
             self._phase = "settle"
-            # Tête restée en bas (lecture, téléphone), petit mouvement, ou yeux
-            # ouverts (coup d'œil volontaire) : ce n'est pas un hochement.
-            return (recovered and not too_slow and amplitude >= NOD_DROP_DEG
-                    and self._closed / self._frames >= NOD_EYES_CLOSED)
+            # Tête restée en bas (lecture, téléphone) ou petit mouvement :
+            # ce n'est pas un hochement.
+            if not recovered or too_slow or amplitude < NOD_DROP_DEG:
+                return False
+            if self._known >= self._frames / 2:
+                # Yeux lisibles : ouverts, c'est un coup d'œil volontaire.
+                return self._closed / self._known >= NOD_EYES_CLOSED
+            # Yeux invisibles : chute franche et redressement en sursaut.
+            near = self._rest + 0.85 * amplitude
+            t_near = next((tt for tt, pp in self._drop if pp >= near), self._t_peak)
+            fall = (near - self._rest) / max(t_near - self._start, 1e-3)
+            snap = (self._peak - pitch) / max(t - self._t_leave, 1e-3)
+            return amplitude >= NOD_BLIND_DROP_DEG and snap >= NOD_BLIND_SNAP * fall
 
         # settle : on attend le retour au repos (ou une nouvelle position stable).
         if pitch - self._rest <= NOD_START_DEG or t - self._start > 4.0:
@@ -180,6 +218,8 @@ class Snapshot:
     yawns: int = 0
     nods: int = 0              # hochements de somnolence sur 5 min
     phone: bool = False        # téléphone visible en ce moment
+    eyes_hidden: bool = False  # lunettes de soleil : yeux non surveillés
+    hand_mouth: bool = False   # main devant la bouche en ce moment
     eye_open: float = 1.0
     mouth_open: float = 0.0
     pitch: float = 0.0
@@ -240,6 +280,16 @@ class FatigueAnalyzer:
         self.base_pitch = 0.0
         self.base_yaw = 0.0
         self.base_roll = 0.0
+        self.base_jaw = 0.0
+
+        # Yeux cachés (lunettes de soleil)
+        self._eyes_hidden = False
+        self._calib_hidden = False    # référence des yeux prise derrière des lunettes
+        self._rebase: list[float] | None = None   # mesures pour reprendre cette référence
+        self._rebase_start = 0.0
+
+        # Bâillement caché derrière la main : épisode en cours
+        self._cover: dict | None = None
 
         # Fenêtres glissantes : (t, dt, yeux fermés, distrait, présent)
         self._frames: deque[tuple[float, float, bool, bool, bool]] = deque()
@@ -300,6 +350,7 @@ class FatigueAnalyzer:
         self._calib.clear()
         self._calib_time = 0.0
         self.calibrated = False
+        self._rebase = None
 
     def _alert(self, out: list[Alert], t: float, kind: str, level: str, msg: str) -> None:
         last = self._last_alert.get(kind)
@@ -320,6 +371,8 @@ class FatigueAnalyzer:
         if any(spread([getattr(x, axis) for x in frames]) > CALIB_SPREAD_DEG
                for axis in ("pitch", "yaw", "roll")):
             return False
+        if sum(x.eyes_hidden for x in frames) > len(frames) / 2:
+            return True     # lunettes : les yeux ne peuvent pas servir de critère
         return statistics.median(x.eye_closed for x in frames) < 0.4
 
     def _eye_thresholds(self) -> tuple[float, float]:
@@ -416,6 +469,8 @@ class FatigueAnalyzer:
                 self.base_pitch = statistics.median(x.pitch for x in frames)
                 self.base_yaw = statistics.median(x.yaw for x in frames)
                 self.base_roll = statistics.median(x.roll for x in frames)
+                self.base_jaw = statistics.median(x.jaw for x in frames)
+                self._calib_hidden = sum(x.eyes_hidden for x in frames) > len(frames) / 2
                 self.calibrated = True
                 self._calib.clear()
         if self.calibrated:
@@ -432,11 +487,38 @@ class FatigueAnalyzer:
         snap.mouth_open = m.mouth_open
 
         # ------------------------------------------------------------- yeux
+        # Lunettes de soleil : l'état des yeux devient illisible (MediaPipe les
+        # croit ouverts). On ne bascule pas pendant une fermeture en cours, pour
+        # ne jamais couper une alarme de micro-sommeil.
+        hidden = m.eyes_hidden and (self._eyes_hidden or not self._eye_is_closed)
+        if hidden != self._eyes_hidden:
+            self._eyes_hidden = hidden
+            self._eye_hist.clear()
+            if hidden:
+                self._eye_is_closed = False
+            elif self._calib_hidden:
+                # Lunettes retirées, mais la référence des yeux a été prise
+                # derrière elles : on la reprend sur quelques secondes.
+                self._rebase, self._rebase_start = [], t
+        if self._rebase is not None and not hidden:
+            self._rebase.append(m.eye_closed)
+            if t - self._rebase_start >= EYE_REBASE_S:
+                values = sorted(self._rebase)
+                self.base_eye = min(0.35, values[len(values) // 4])
+                self._rebase, self._calib_hidden = None, False
+        blind = self._eyes_hidden or self._rebase is not None
+        snap.eyes_hidden = blind
+
         on, off = self._eye_thresholds()
-        self._eye_hist.append(m.eye_closed)
-        eye = statistics.median(self._eye_hist)
-        snap.eye_open = _clip01(1.0 - (eye - self.base_eye) / max(0.2, on - self.base_eye))
-        closed_now = eye > (off if self._eye_is_closed else on)
+        if blind:
+            eye = self.base_eye
+            closed_now = False
+            self._eye_is_closed = False
+        else:
+            self._eye_hist.append(m.eye_closed)
+            eye = statistics.median(self._eye_hist)
+            snap.eye_open = _clip01(1.0 - (eye - self.base_eye) / max(0.2, on - self.base_eye))
+            closed_now = eye > (off if self._eye_is_closed else on)
         if closed_now and not self._eye_is_closed:
             self._eye_is_closed = True
             self._closure_start = t
@@ -467,13 +549,14 @@ class FatigueAnalyzer:
         yawn_for = self._yawn.update(t, m.mouth_open > YAWN_LEVEL)
         if yawn_for >= YAWN_S and not self._yawn_counted:
             self._yawn_counted = True
-            self._yawns.append(t)
-            self.total_yawns += 1
-            if len(self._yawns) >= 3:
-                self._alert(alerts, t, "yawn", "warn",
-                            f"{len(self._yawns)} bâillements en 5 min — une pause s'impose.")
+            self._count_yawn(t, alerts)
         elif yawn_for == 0.0:
             self._yawn_counted = False
+
+        # --- Bâillement caché derrière la main.
+        snap.hand_mouth = bool(m.hand_mouth)
+        if m.hand_mouth is not None and self.calibrated:
+            self._covered_yawn(t, m, alerts, eyes_shut=closed_for >= COVER_EYES_S)
 
         # ------------------------------------------------------- tête / regard
         head_down_for = away_for = 0.0
@@ -489,7 +572,7 @@ class FatigueAnalyzer:
                                 "Tête baissée — redressez-vous et regardez devant vous.")
 
             # --- Hochement : la tête pique du nez, yeux fermés, puis se redresse.
-            if self._nod.update(t, pitch, self._eye_is_closed, roll):
+            if self._nod.update(t, pitch, None if blind else self._eye_is_closed, roll):
                 self._nods.append(t)
                 self._last_risk_t = t
                 repeated = sum(1 for x in self._nods if t - x <= NOD_REPEAT_S) >= 2
@@ -544,7 +627,9 @@ class FatigueAnalyzer:
                     # On accumule des « secondes de sommeil probable ». Les yeux
                     # sont mal lisibles sous ces angles : ils accélèrent ou
                     # ralentissent le compteur au lieu de décider seuls.
-                    if eye > on - POSE_EYE_MARGIN:
+                    if blind:
+                        rate = 1.0                  # lunettes : yeux inconnus
+                    elif eye > on - POSE_EYE_MARGIN:
                         rate = EVIDENCE_CLOSED      # yeux probablement fermés
                     elif eye < self.base_eye + 0.12:
                         rate = EVIDENCE_OPEN        # yeux nettement ouverts
@@ -571,7 +656,7 @@ class FatigueAnalyzer:
 
             if p.look_away_s > 0:
                 head_away = abs(yaw) > p.yaw_deg
-                gaze_away = (not self._eye_is_closed) and abs(m.gaze_h) > 0.6
+                gaze_away = not (self._eye_is_closed or blind) and abs(m.gaze_h) > 0.6
                 away_for = self._away.update(t, head_away or gaze_away)
                 if away_for >= p.look_away_s:
                     distracted = True
@@ -593,7 +678,9 @@ class FatigueAnalyzer:
         snap.away_s = max(away_for, head_down_for)
 
         # -------------------------------------------------------- fenêtres
-        self._frames.append((t, dt, self._eye_is_closed, distracted, True))
+        # Derrière des lunettes, l'image ne compte pas dans les statistiques des
+        # yeux (PERCLOS, clignements) : on ne sait pas s'ils sont ouverts.
+        self._frames.append((t, dt, self._eye_is_closed, distracted, not blind))
         for dq, w in ((self._frames, WINDOW_S), (self._blinks, WINDOW_S),
                       (self._long_closures, 120.0), (self._yawns, EVENT_WINDOW_S),
                       (self._nods, EVENT_WINDOW_S)):
@@ -641,6 +728,33 @@ class FatigueAnalyzer:
 
         return self._finish(snap, t, dt, alerts, distracted=distracted, absent=False,
                             away_s=snap.away_s, reason=reason, critical=critical)
+
+    def _count_yawn(self, t: float, alerts: list[Alert]) -> None:
+        self._yawns.append(t)
+        self.total_yawns += 1
+        if len(self._yawns) >= 3:
+            self._alert(alerts, t, "yawn", "warn",
+                        f"{len(self._yawns)} bâillements en 5 min — une pause s'impose.")
+
+    def _covered_yawn(self, t: float, m: FaceMetrics, alerts: list[Alert],
+                      eyes_shut: bool) -> None:
+        """Main devant la bouche : compte un bâillement si l'épisode en a la forme."""
+        c = self._cover
+        if m.hand_mouth:
+            if c is None:
+                c = self._cover = {"start": t, "last": t, "sign": False,
+                                   "yawns": self.total_yawns}
+            c["last"] = t
+            jaw_drop = self.base_jaw > 0 and m.jaw >= self.base_jaw * (1.0 + JAW_DROP)
+            if jaw_drop or m.mouth_open > YAWN_LEVEL or eyes_shut:
+                c["sign"] = True
+        elif c is not None and t - c["last"] > COVER_GRACE_S:
+            self._cover = None
+            held = c["last"] - c["start"]
+            # Déjà compté par la bouche visible : pas de doublon.
+            if (COVER_MIN_S <= held <= COVER_MAX_S and c["sign"]
+                    and self.total_yawns == c["yawns"]):
+                self._count_yawn(t, alerts)
 
     def _is_moving(self) -> bool:
         """Vrai si la tête s'est réellement déplacée pendant la fenêtre d'observation."""

@@ -20,6 +20,8 @@ Fatigue Guard surveille votre visage avec la webcam et vous alerte quand vous vo
 | Yeux | part du temps yeux fermés sur 1 min (PERCLOS) | somnolence qui s'installe |
 | Yeux | fréquence et durée des clignements | fatigue, fatigue visuelle |
 | Bouche | bâillements (ouverture maintenue, pas la parole) | fatigue |
+| Bouche et mains | main devant la bouche quelques secondes, avec le menton qui descend ou les yeux qui se plissent | bâillement caché (compté comme un bâillement) ; la main posée pour réfléchir ne compte pas |
+| Yeux | lunettes de soleil (zone des yeux sombre et uniforme) | les yeux ne sont plus lisibles : bandeau d'avertissement, la surveillance s'appuie sur la tête et les bâillements |
 | Tête | inclinaison vers le bas | tête qui tombe, lecture prolongée |
 | Tête | hochement : chute rapide vers l'avant, yeux fermés, puis redressement brusque | la tête « pique du nez », premier signe d'endormissement (alarme s'il se répète, ou dès le premier en conduite) |
 | Mains | téléphone tenu devant la caméra (détecteur d'objets) | distraction ; alarme en conduite et en examen |
@@ -40,6 +42,11 @@ Ces signaux sont combinés en un **score de vigilance de 0 à 100** et un état 
 | Confort visuel | `ecran` | clignements, distance à l'écran, règle 20-20-20 (le téléphone n'est pas recherché) |
 | Étude / concentration | `etude` | signale quand l'attention quitte le support, dont le téléphone après 8 s |
 | Examen | `examen` | regard hors écran, absence, présence d'une autre personne, téléphone visible 2 s |
+
+### Lunettes de soleil et main devant la bouche
+
+- **Lunettes de soleil** : derrière des verres teintés, MediaPipe croit les yeux ouverts, si bien qu'un endormissement passerait inaperçu. Fatigue Guard compare la zone des yeux à la peau du visage : un œil nu, même sombre, garde du contraste (blanc de l'œil, iris, cils), alors qu'un verre teinté est sombre **et** uniforme. Au bout de 2 s, un bandeau prévient que les yeux ne sont plus surveillés. Les règles des yeux sont alors suspendues, et les hochements sont reconnus à leur forme : la tête tombe, puis se relève en sursaut. Quand on retire les lunettes, la référence des yeux est reprise en 3 s si la calibration avait été faite avec. La bascule n'a jamais lieu pendant une fermeture des yeux en cours, pour ne jamais couper une alarme. Sur des photos publiques, 24 paires de lunettes sombres sont reconnues et il n'y a aucun faux positif sur 105 visages (yeux nus, yeux fermés, lunettes de vue, mains sur le visage). Les verres miroir, qui reflètent la scène, ne sont pas reconnus.
+- **Main devant la bouche** : le modèle Hand Landmarker de MediaPipe cherche les mains trois fois par seconde, sur un recadrage autour de la bouche. Un bâillement caché est compté si la main couvre la bouche entre 1,5 et 8 s et que l'un de ces indices apparaît : le menton qui descend (le maillage du visage le suit même sous la main), la bouche encore lisible entre les doigts, ou les yeux qui se plissent. Une toux est trop brève pour compter ; une main posée pour réfléchir ne montre aucun de ces indices.
 
 La détection du téléphone se coupe dans **Réglages → Surveillance** (ou avec `--no-phone`). Elle utilise le modèle EfficientDet-Lite0 de MediaPipe, entraîné sur COCO, dont on ne garde que la classe « téléphone portable ». Elle tourne trois fois par seconde dans un fil séparé (environ 35 ms par image sur un processeur), sans ralentir l'analyse des yeux. Comme le visage, l'image est analysée en mémoire puis oubliée.
 
@@ -79,7 +86,7 @@ pip install -e .
 
 Sous Linux ou macOS : `python3 -m venv .venv && source .venv/bin/activate && pip install -e .`
 
-Au premier lancement, le modèle de visage et celui du téléphone (environ 4 Mo chacun) sont téléchargés une seule fois dans `~/.fatigue_guard/models`. Hors ligne, la surveillance démarre quand même, sans la détection du téléphone.
+Au premier lancement, les modèles du visage, du téléphone et des mains (4 à 8 Mo chacun) sont téléchargés une seule fois dans `~/.fatigue_guard/models`. Hors ligne, la surveillance démarre quand même, sans les détecteurs manquants.
 
 Vérifiez que tout fonctionne :
 
@@ -145,7 +152,7 @@ Si l'application tourne déjà, la relancer n'ouvre pas une seconde instance : e
 
 ### Test guidé
 
-`fatigue-guard evaluate` vous fait prendre une douzaine de poses (yeux fermés, tête en arrière, tête sur l'épaule, bâillement, hochement de tête, téléphone en main…), signalées par des bips pour celles où vos yeux sont fermés. Il affiche pour chacune si elle a été détectée, et enregistre les mesures chiffrées (aucune image) dans `~/.fatigue_guard/evaluations/`. Ce fichier sert à régler les seuils sur votre visage, votre caméra et votre éclairage.
+`fatigue-guard evaluate` vous fait prendre une quinzaine de poses (yeux fermés, tête en arrière, tête sur l'épaule, bâillement, hochement de tête, téléphone en main, bâillement derrière la main, main au menton, lunettes de soleil si vous en avez…), signalées par des bips pour celles où vos yeux sont fermés. Il affiche pour chacune si elle a été détectée, et enregistre les mesures chiffrées (aucune image) dans `~/.fatigue_guard/evaluations/`. Ce fichier sert à régler les seuils sur votre visage, votre caméra et votre éclairage.
 
 Après un changement de réglage, `fatigue-guard evaluate --replay <fichier.csv>` repasse un enregistrement dans le code actuel, sans caméra, et réaffiche le tableau.
 
@@ -224,8 +231,8 @@ fatigue_guard/
 ├── eye_cnn.py     CNN d'état des yeux, inférence ONNX via OpenCV
 ├── analyzer.py    analyse temporelle, score de vigilance, alertes
 ├── engine.py      boucle caméra dans un thread dédié
-├── quality.py     qualité de l'image : éclairage, contre-jour, flou, distance, fluidité
-├── objects.py     détection du téléphone (MediaPipe Object Detector, EfficientDet-Lite0)
+├── quality.py     qualité de l'image : lunettes de soleil, éclairage, contre-jour, flou, distance, fluidité
+├── objects.py     téléphone (Object Detector, EfficientDet-Lite0) et main devant la bouche (Hand Landmarker)
 ├── alerts.py      sons d'alerte (volume, boucle d'alarme)
 ├── settings.py    réglages de l'utilisateur (JSON)
 ├── storage.py     historique SQLite, bilans par jour et par heure
@@ -283,7 +290,7 @@ pip install -e ".[dev]"
 pytest
 ```
 
-Les tests simulent des scénarios complets (clignements normaux, micro-sommeil, bâillements, parole, regard détourné, absence, hochements de tête, coup d'œil au clavier, téléphone en main…) avec une horloge virtuelle. L'interface est aussi testée hors écran : alarme et acquittement, pause et reprise, réglages enregistrés, mode discret, mini-fenêtre, graphiques de l'historique et bandeau de qualité. La qualité d'image est testée sur des images synthétiques : sombre, contre-jour, floue, visage lointain.
+Les tests simulent des scénarios complets (clignements normaux, micro-sommeil, bâillements, parole, regard détourné, absence, hochements de tête, coup d'œil au clavier, téléphone en main, bâillement caché, main au menton, lunettes de soleil…) avec une horloge virtuelle. L'interface est aussi testée hors écran : alarme et acquittement, pause et reprise, réglages enregistrés, mode discret, mini-fenêtre, graphiques de l'historique et bandeau de qualité. La qualité d'image est testée sur des images synthétiques : sombre, contre-jour, floue, visage lointain.
 
 ## Dépannage
 

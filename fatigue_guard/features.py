@@ -10,6 +10,9 @@ import numpy as np
 RIGHT_EYE_EAR = (33, 160, 158, 133, 153, 144)
 LEFT_EYE_EAR = (362, 385, 387, 263, 373, 380)
 MOUTH = (78, 308, 13, 14)  # coin gauche, coin droit, haut, bas (lèvres internes)
+NOSE_BASE, CHIN = 2, 152
+EYE_OUTER = (33, 263)      # coins extérieurs des deux yeux
+FACE_SIDES = (234, 454)    # bords gauche et droit du visage
 
 RIGHT_EYE_LOOP = (33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 158, 159, 160, 161, 246)
 LEFT_EYE_LOOP = (362, 382, 381, 380, 374, 373, 390, 249, 263, 466, 388, 387, 386, 385, 384, 398)
@@ -34,6 +37,10 @@ class FaceMetrics:
     distance_cm: float = 0.0
     ear: float = 0.0       # eye aspect ratio géométrique (contrôle)
     ear3d: float = 0.0     # idem avec la profondeur, plus stable quand la tête bascule
+    jaw: float = 0.0       # distance nez-menton / écart des yeux : monte quand la mâchoire s'abaisse
+    # Renseignés par le moteur à partir de l'image (voir quality.py et objects.py) :
+    eyes_hidden: bool = False          # lunettes de soleil : l'état des yeux est illisible
+    hand_mouth: bool | None = None     # main devant la bouche (None = non recherché)
 
 
 def _dist(a: np.ndarray, b: np.ndarray) -> float:
@@ -98,6 +105,11 @@ def metrics_from_face(
     ear = (eye_aspect_ratio(pts, LEFT_EYE_EAR) + eye_aspect_ratio(pts, RIGHT_EYE_EAR)) / 2.0
     ear3d = (eye_aspect_ratio(pts, LEFT_EYE_EAR, 3) + eye_aspect_ratio(pts, RIGHT_EYE_EAR, 3)) / 2.0
     mar = mouth_aspect_ratio(pts)
+    # Le menton reste repéré quand une main cache la bouche : son écart au nez
+    # trahit une mâchoire qui s'ouvre (bâillement caché). En 3D, la mesure
+    # dépend peu de l'inclinaison de la tête.
+    eyes_w = _dist(pts[EYE_OUTER[0]], pts[EYE_OUTER[1]])
+    jaw = _dist(pts[NOSE_BASE], pts[CHIN]) / eyes_w if eyes_w > 1e-6 else 0.0
 
     if blendshapes:
         b = blendshapes
@@ -128,6 +140,7 @@ def metrics_from_face(
         distance_cm=distance,
         ear=float(ear),
         ear3d=float(ear3d),
+        jaw=float(jaw),
     )
 
 

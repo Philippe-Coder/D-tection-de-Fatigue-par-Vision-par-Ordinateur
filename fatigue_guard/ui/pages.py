@@ -328,9 +328,13 @@ class HomePage(Page):
         self.meta.setText(view["meta"])
 
         perclos = snap.perclos * 100
-        self.t_eyes.set(f"{perclos:.0f} %",
-                        DANGER if perclos > 18 else WARN if perclos > 10 else TEXT)
-        self.t_blinks.set(f"{snap.blink_rate:.0f}" if snap.blink_rate else "—")
+        if snap.eyes_hidden:     # lunettes de soleil : rien de fiable à montrer
+            self.t_eyes.set("—", FAINT, "yeux cachés")
+            self.t_blinks.set("—", FAINT, "yeux cachés")
+        else:
+            self.t_eyes.set(f"{perclos:.0f} %",
+                            DANGER if perclos > 18 else WARN if perclos > 10 else TEXT)
+            self.t_blinks.set(f"{snap.blink_rate:.0f}" if snap.blink_rate else "—")
         self.t_yawns.set(str(snap.yawns), WARN if snap.yawns >= 3 else TEXT)
 
     def set_video_visible(self, on: bool) -> None:
@@ -414,11 +418,15 @@ class DetailsPage(Page):
 
     def show_snapshot(self, snap) -> None:
         perclos = snap.perclos * 100
-        self.t_perclos.set(f"{perclos:.0f} %",
-                           DANGER if perclos > 18 else WARN if perclos > 10 else TEXT)
-        self.t_blinks.set(f"{snap.blink_rate:.0f}" if snap.blink_rate else "—")
-        self.t_blink_ms.set(f"{snap.blink_ms:.0f} ms" if snap.blink_ms else "—",
-                            WARN if snap.blink_ms > 400 else TEXT)
+        if snap.eyes_hidden:
+            for tile in (self.t_perclos, self.t_blinks, self.t_blink_ms):
+                tile.set("—", FAINT, "lunettes de soleil")
+        else:
+            self.t_perclos.set(f"{perclos:.0f} %",
+                               DANGER if perclos > 18 else WARN if perclos > 10 else TEXT)
+            self.t_blinks.set(f"{snap.blink_rate:.0f}" if snap.blink_rate else "—")
+            self.t_blink_ms.set(f"{snap.blink_ms:.0f} ms" if snap.blink_ms else "—",
+                                WARN if snap.blink_ms > 400 else TEXT)
         nods = (f"sur 5 min · {snap.nods} hochement{'s' if snap.nods > 1 else ''} de tête"
                 if snap.nods else "sur 5 min")
         self.t_yawns.set(str(snap.yawns), WARN if snap.yawns >= 3 or snap.nods else TEXT, nods)

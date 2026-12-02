@@ -322,6 +322,20 @@ def cmd_selftest(args) -> int:
             detector.close()
         return str(path)
 
+    def hand_model():
+        from .objects import HandDetector, ensure_hand_model
+
+        path = ensure_hand_model()
+        detector = HandDetector()
+        try:
+            face = np.zeros((478, 3))
+            face[:, :2] = 0.5
+            face[234, 0], face[454, 0] = 0.3, 0.7     # visage synthétique de 256 px
+            detector.covers_mouth(np.full((480, 640, 3), 128, np.uint8), face)
+        finally:
+            detector.close()
+        return str(path)
+
     def qt():
         from PySide6 import QtWidgets
         from PySide6 import __version__ as pyside
@@ -335,6 +349,7 @@ def cmd_selftest(args) -> int:
     check("Modèle de visage", face_model)
     check("CNN des yeux", eye_cnn)
     check("Détection du téléphone", phone_model)
+    check("Détection des mains", hand_model)
     check("Interface", qt)
     print("Tout est en ordre." if not failures else f"{failures} problème(s) détecté(s).")
     return 0 if not failures else 1

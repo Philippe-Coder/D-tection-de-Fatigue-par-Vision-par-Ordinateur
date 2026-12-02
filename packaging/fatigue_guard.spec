@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT))
 
 from fatigue_guard import __version__  # noqa: E402
 from fatigue_guard.detector import ensure_face_model  # noqa: E402
-from fatigue_guard.objects import ensure_phone_model  # noqa: E402
+from fatigue_guard.objects import ensure_hand_model, ensure_phone_model  # noqa: E402
 
 ASSETS = ROOT / "build" / "assets"
 ICON = ASSETS / "fatigue_guard.ico"
@@ -31,7 +31,8 @@ if not ICON.exists():
     raise SystemExit("Icône absente : lancez d'abord packaging/make_assets.py")
 
 datas = [(str(ensure_face_model(print)), "models"),
-         (str(ensure_phone_model(print)), "models")]
+         (str(ensure_phone_model(print)), "models"),
+         (str(ensure_hand_model(print)), "models")]
 cnn = ROOT / "models" / "eye_state.onnx"
 if cnn.exists():
     datas.append((str(cnn), "models"))
