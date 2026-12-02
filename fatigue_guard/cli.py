@@ -11,9 +11,11 @@ from .config import DEFAULT_PORT, DEFAULT_PROFILE, PROFILES
 
 
 def _common(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("-p", "--profile", choices=list(PROFILES), default=DEFAULT_PROFILE,
-                        help="profil d'utilisation (défaut : %(default)s)")
-    parser.add_argument("-c", "--camera", type=int, default=0, help="numéro de la caméra")
+    parser.add_argument("-p", "--profile", choices=list(PROFILES), default=None,
+                        help="profil d'utilisation (défaut : celui des réglages, "
+                             f"sinon {DEFAULT_PROFILE})")
+    parser.add_argument("-c", "--camera", type=int, default=None,
+                        help="numéro de la caméra (défaut : celle des réglages)")
     parser.add_argument("--no-sound", action="store_true", help="désactive les alertes sonores")
     parser.add_argument("--no-cnn", action="store_true",
                         help="n'utilise pas le CNN des yeux, même s'il est entraîné")
@@ -95,9 +97,15 @@ def cmd_run(args) -> int:
             log.insert(0, line)
             del log[8:]
 
-    engine = Engine(args.profile, args.camera, sound_enabled=not args.no_sound,
+    from .settings import load as load_settings
+
+    saved = load_settings()
+    engine = Engine(args.profile or saved.profile,
+                    saved.camera if args.camera is None else args.camera,
+                    sound_enabled=saved.sound and not args.no_sound,
                     use_cnn=not args.no_cnn, on_update=on_update, on_error=errors.append,
                     on_status=lambda m: status.update(msg=m))
+    engine.volume = saved.volume
     server = StatusServer(engine.status, args.port)
     server.start()
 
@@ -249,9 +257,9 @@ def main(argv: list[str] | None = None) -> int:
         from .gui import run_gui
 
         return run_gui(
-            profile=getattr(args, "profile", DEFAULT_PROFILE),
-            camera=getattr(args, "camera", 0),
-            sound=not getattr(args, "no_sound", False),
+            profile=getattr(args, "profile", None),
+            camera=getattr(args, "camera", None),
+            sound=False if getattr(args, "no_sound", False) else None,
             port=getattr(args, "port", DEFAULT_PORT),
             autostart=getattr(args, "start", False),
             minimized=getattr(args, "minimized", False),

@@ -2,7 +2,9 @@
 
 Fatigue Guard surveille votre visage avec la webcam et vous alerte quand vous vous endormez, que vous fatiguez ou que votre attention décroche. Tout le traitement se fait sur votre machine : **aucune image n'est enregistrée ni envoyée**.
 
-- Tableau de bord graphique moderne (thème sombre, vidéo annotée, jauge de vigilance, courbes, historique)
+- Tableau de bord graphique moderne : accueil centré sur votre état, détails en temps réel, historique, réglages
+- Alarme plein écran en cas d'endormissement, qui sonne jusqu'à ce que vous cliquiez sur « Je suis réveillé »
+- Mini-fenêtre flottante, pause programmée, pause guidée 20-20-20, mode discret sans vidéo
 - Mode terminal et mode discret dans la zone de notification
 - Extension VS Code qui affiche votre vigilance dans la barre d'état
 - Extension de navigateur (Chrome, Edge) avec badge de vigilance et notifications
@@ -77,7 +79,26 @@ fatigue-guard stats                        # historique des sessions
 fatigue-guard profiles                     # liste des profils
 ```
 
-Options communes à `gui` et `run` : `--profile`, `--camera N`, `--no-sound`, `--no-cnn`, `--port`.
+Options communes à `gui` et `run` : `--profile`, `--camera N`, `--no-sound`, `--no-cnn`, `--port`. Sans `--profile` ni `--camera`, ce sont les valeurs choisies dans les réglages qui s'appliquent.
+
+### Le tableau de bord
+
+| Page | Contenu |
+|---|---|
+| **Accueil** | votre état en un coup d'œil (score, phrase claire), bouton Démarrer / Arrêter, Pause, Recalibrer, aperçu caméra, dernières alertes |
+| **Détails** | courbes de la dernière minute, toutes les mesures (yeux, clignements, bâillements, tête, distance…), journal des alertes |
+| **Historique** | bilan et tableau de vos 50 dernières sessions |
+| **Réglages** | profil, caméra, sons et volume, alarme plein écran, notifications, durée des pauses, mode discret, mini-fenêtre, démarrage avec Windows |
+
+Raccourcis : `Ctrl+1` à `Ctrl+4` pour changer de page.
+
+- **Alarme plein écran** : quand vous vous endormez (yeux fermés, tête qui tombe ou basculée), une alarme couvre l'écran et sonne en boucle jusqu'à ce que vous cliquiez sur *Je suis réveillé* (ou appuyiez sur Entrée). Sans réaction au bout de 10 s, elle passe à une sirène plus forte. Les simples distractions ne déclenchent qu'une notification. Le bouton *Tester l'alarme* des réglages permet de la voir.
+- **Pause** : arrête la caméra pendant 15 min (durée réglable) et relance la surveillance toute seule.
+- **Pause guidée 20-20-20** : proposée quand vous travaillez depuis longtemps ; 20 s à regarder au loin, avec compte à rebours.
+- **Mini-fenêtre** : petite fenêtre toujours visible, déplaçable, avec votre score et votre état.
+- **Mode discret** : la vidéo n'est jamais affichée, l'analyse continue normalement.
+
+Les réglages sont enregistrés automatiquement dans `~/.fatigue_guard/settings.json`.
 
 ### Démarrage automatique avec Windows
 
@@ -167,10 +188,16 @@ fatigue_guard/
 ├── eye_cnn.py     CNN d'état des yeux, inférence ONNX via OpenCV
 ├── analyzer.py    analyse temporelle, score de vigilance, alertes
 ├── engine.py      boucle caméra dans un thread dédié
-├── alerts.py      sons d'alerte
+├── alerts.py      sons d'alerte (volume, boucle d'alarme)
+├── settings.py    réglages de l'utilisateur (JSON)
 ├── storage.py     historique SQLite
 ├── server.py      serveur d'état local pour les extensions
-├── gui.py         tableau de bord PySide6
+├── ui/            tableau de bord PySide6
+│   ├── theme.py     palette, feuille de style, icônes Fluent
+│   ├── widgets.py   jauge, interrupteur, tuiles, vidéo, fil d'alertes
+│   ├── pages.py     Accueil, Détails, Historique, Réglages
+│   ├── overlays.py  alarme plein écran, pause guidée, mini-fenêtre
+│   └── window.py    fenêtre principale, zone de notification, lancement
 ├── cli.py         ligne de commande
 └── training.py    entraînement du CNN
 vscode-extension/  extension VS Code
@@ -193,7 +220,7 @@ pip install -e ".[dev]"
 pytest
 ```
 
-Les tests simulent des scénarios complets (clignements normaux, micro-sommeil, bâillements, parole, regard détourné, absence…) avec une horloge virtuelle.
+Les tests simulent des scénarios complets (clignements normaux, micro-sommeil, bâillements, parole, regard détourné, absence…) avec une horloge virtuelle. L'interface est aussi testée hors écran : alarme et acquittement, pause et reprise, réglages enregistrés, mode discret, mini-fenêtre.
 
 ## Dépannage
 

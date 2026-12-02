@@ -1,0 +1,643 @@
+"""Pages du tableau de bord : Accueil, Détails, Historique, Réglages."""
+from __future__ import annotations
+
+from datetime import datetime
+
+from PySide6 import QtCore, QtGui, QtWidgets
+from PySide6.QtCore import Qt
+
+from .. import __version__
+from ..analyzer import HEAD_BACK_DEG, HEAD_TILT_DEG, TOO_CLOSE_CM
+from ..config import DATA_DIR, PROFILES
+from ..settings import NOTIFY_LEVELS, VOLUMES, Settings
+from ..storage import recent_sessions
+from .theme import ACCENT, DANGER, FAINT, LEVEL_COLORS, MUTED, OK, TEXT, VIOLET, WARN, glyph_icon
+from .widgets import (AlertFeed, Card, Gauge, IconLabel, Separator, SettingRow, Sparkline,
+                      StatePill, StatTile, Toggle, VideoView, fmt_duration, icon_button, label,
+                      score_color)
+
+PAUSE_CHOICES = (5, 10, 15, 30, 60)
+NOTIFY_LABELS = {"toutes": "Toutes les alertes", "importantes": "Alertes importantes",
+                 "alarmes": "Alarmes uniquement"}
+VOLUME_LABELS = {"faible": "Faible", "normal": "Normal", "fort": "Fort"}
+
+
+class Page(QtWidgets.QWidget):
+    """Page avec un titre, un sous-titre et une zone d'actions à droite."""
+
+    def __init__(self, title: str, subtitle: str = "", parent=None):
+        super().__init__(parent)
+        self.setObjectName("page")
+        self.root = QtWidgets.QVBoxLayout(self)
+        self.root.setContentsMargins(28, 24, 28, 22)
+        self.root.setSpacing(18)
+        head = QtWidgets.QHBoxLayout()
+        head.setSpacing(10)
+        titles = QtWidgets.QVBoxLayout()
+        titles.setSpacing(2)
+        titles.addWidget(label(title, "pageTitle"))
+        self.subtitle = label(subtitle, "pageSubtitle")
+        titles.addWidget(self.subtitle)
+        head.addLayout(titles, 1)
+        self.actions = QtWidgets.QHBoxLayout()
+        self.actions.setSpacing(8)
+        head.addLayout(self.actions)
+        self.root.addLayout(head)
+
+
+class Banner(QtWidgets.QFrame):
+    """Bandeau d'information avec une action facultative."""
+
+    action = QtCore.Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("banner")
+        lay = QtWidgets.QHBoxLayout(self)
+        lay.setContentsMargins(16, 10, 10, 10)
+        lay.setSpacing(12)
+        self.icon = IconLabel("info", 16, ACCENT)
+        lay.addWidget(self.icon)
+        self.text = label("", wrap=True)
+        lay.addWidget(self.text, 1)
+        self.button = QtWidgets.QPushButton()
+        self.button.setCursor(Qt.PointingHandCursor)
+        self.button.clicked.connect(self._act)
+        lay.addWidget(self.button)
+        close = icon_button("close", "Masquer ce message", size=12)
+        close.clicked.connect(self.hide)
+        lay.addWidget(close)
+        self.hide()
+
+    def show_message(self, text: str, icon: str = "info", color: str = ACCENT,
+                     button: str = "") -> None:
+        self.text.setText(text)
+        self.icon.set_glyph(icon)
+        self.icon.set_color(color)
+        self.button.setText(button)
+        self.button.setVisible(bool(button))
+        self.show()
+
+    def _act(self) -> None:
+        self.hide()
+        self.action.emit()
+
+
+def columns(parent: QtWidgets.QBoxLayout, *stretches: int) -> list[QtWidgets.QVBoxLayout]:
+    """Colonnes dont la largeur suit strictement les proportions, quel que soit leur contenu.
+
+    Sans cela, une colonne s'élargit dès qu'un texte s'allonge et toute la
+    page « saute » d'une image à l'autre.
+    """
+    row = QtWidgets.QHBoxLayout()
+    row.setSpacing(18)
+    parent.addLayout(row, 1)
+    out = []
+    for stretch in stretches:
+        holder = QtWidgets.QWidget()
+        policy = QtWidgets.QSizePolicy(QtWidgets.QSizePolicy.Ignored,
+                                       QtWidgets.QSizePolicy.Preferred)
+        policy.setHorizontalStretch(stretch)
+        holder.setSizePolicy(policy)
+        col = QtWidgets.QVBoxLayout(holder)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(18)
+        row.addWidget(holder, stretch)
+        out.append(col)
+    return out
+
+
+def head_label(snap) -> tuple[str, bool]:
+    """Orientation de la tête en mots ; vrai si elle est normale."""
+    if snap.pitch < -HEAD_BACK_DEG:
+        return "En arrière", False
+    if abs(snap.roll) > HEAD_TILT_DEG:
+        return "Penchée", False
+    if snap.pitch > 15:
+        return "Baissée", False
+    if abs(snap.yaw) > 20:
+        return "Tournée", False
+    return "Droite", True
+
+
+# =================================================================== Accueil
+class HomePage(Page):
+    toggle_clicked = QtCore.Signal()
+    pause_clicked = QtCore.Signal()
+    recalibrate_clicked = QtCore.Signal()
+    video_toggled = QtCore.Signal(bool)
+    mini_clicked = QtCore.Signal()
+    see_alerts = QtCore.Signal()
+
+    def __init__(self, parent=None):
+        super().__init__("Accueil", "", parent)
+        self.subtitle.setText(self._greeting())
+        self.mini_btn = icon_button("mini", "Mini-fenêtre flottante", "  Mini-fenêtre",
+                                    object_name="")
+        self.mini_btn.clicked.connect(self.mini_clicked)
+        self.actions.addWidget(self.mini_btn)
+
+        self.banner = Banner()
+        self.root.addWidget(self.banner)
+
+        left, right = columns(self.root, 3, 2)
+
+        # ---- carte principale : état en un coup d'œil
+        hero = QtWidgets.QFrame()
+        hero.setObjectName("hero")
+        hv = QtWidgets.QVBoxLayout(hero)
+        hv.setContentsMargins(26, 22, 26, 22)
+        hv.setSpacing(18)
+        h = QtWidgets.QHBoxLayout()
+        h.setSpacing(24)
+        hv.addStretch(1)
+        hv.addLayout(h)
+        self.gauge = Gauge(minimum=168)
+        h.addWidget(self.gauge, 0, Qt.AlignVCenter)
+        info = QtWidgets.QVBoxLayout()
+        info.setSpacing(6)
+        info.addStretch(1)
+        self.pill = StatePill()
+        info.addWidget(self.pill, 0, Qt.AlignLeft)
+        info.addSpacing(2)
+        self.title = label("Surveillance à l'arrêt", "heroTitle", wrap=True)
+        info.addWidget(self.title)
+        self.sentence = label("", "heroText", wrap=True)
+        info.addWidget(self.sentence)
+        self.meta = label("", "small", wrap=True)
+        info.addWidget(self.meta)
+        info.addStretch(1)
+        h.addLayout(info, 1)
+        for w in (self.title, self.sentence, self.meta):  # le texte passe à la ligne
+            w.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
+        buttons = QtWidgets.QHBoxLayout()
+        buttons.setSpacing(10)
+        self.start_btn = QtWidgets.QPushButton()
+        self.start_btn.setObjectName("primary")
+        self.start_btn.setCursor(Qt.PointingHandCursor)
+        self.start_btn.setIconSize(QtCore.QSize(16, 16))
+        self.start_btn.clicked.connect(self.toggle_clicked)
+        buttons.addWidget(self.start_btn)
+        self.pause_btn = icon_button("coffee", "Mettre la surveillance en pause", "  Pause",
+                                     object_name="")
+        self.pause_btn.clicked.connect(self.pause_clicked)
+        buttons.addWidget(self.pause_btn)
+        self.calib_btn = icon_button(
+            "refresh", "Recalibrer : 5 s en regardant l'écran normalement", "  Recalibrer",
+            object_name="")
+        self.calib_btn.clicked.connect(self.recalibrate_clicked)
+        buttons.addWidget(self.calib_btn)
+        buttons.addStretch(1)
+        for b in (self.start_btn, self.pause_btn, self.calib_btn):
+            b.setFixedHeight(46)
+        hv.addLayout(buttons)
+        hv.addStretch(1)
+        left.addWidget(hero, 1)
+
+        # ---- indicateurs clés (la durée de session est déjà dans la carte principale)
+        tiles = QtWidgets.QHBoxLayout()
+        tiles.setSpacing(14)
+        self.t_eyes = StatTile("eye", "Yeux fermés", "du temps, sur 1 min")
+        self.t_blinks = StatTile("eye", "Clignements", "par minute")
+        self.t_yawns = StatTile("sleep", "Bâillements", "sur 5 min")
+        self._tiles = (self.t_eyes, self.t_blinks, self.t_yawns)
+        for t in self._tiles:
+            tiles.addWidget(t)
+        left.addLayout(tiles)
+
+        # ---- caméra
+        cam = Card("Caméra", "camera")
+        self.video_btn = icon_button("eye_off", "Masquer la vidéo (mode discret)", "  Masquer")
+        self.video_btn.clicked.connect(lambda: self.video_toggled.emit(not self._video_on))
+        cam.header.addWidget(self.video_btn)
+        self.video = VideoView(minimum=(240, 150))
+        cam.body.addWidget(self.video, 1)
+        right.addWidget(cam, 3)
+        self._video_on = True
+
+        # ---- dernières alertes
+        alerts = Card("Dernières alertes", "ringer")
+        more = QtWidgets.QPushButton("Tout voir")
+        more.setObjectName("ghost")
+        more.setCursor(Qt.PointingHandCursor)
+        more.clicked.connect(self.see_alerts)
+        alerts.header.addWidget(more)
+        self.feed = AlertFeed(3, "Aucune alerte pour l'instant.", scrollable=True)
+        alerts.body.addWidget(self.feed, 1)
+        right.addWidget(alerts, 2)
+
+        self.set_idle("", "")
+
+    @staticmethod
+    def _greeting() -> str:
+        hour = datetime.now().hour
+        if hour < 5 or hour >= 22:
+            return "Bonsoir — il est tard, restez à l'écoute de votre fatigue."
+        if hour < 12:
+            return "Bonjour — prêt pour une session attentive ?"
+        if hour < 18:
+            return "Bon après-midi — gardez l'œil vif."
+        return "Bonsoir — encore un peu de travail ?"
+
+    # --------------------------------------------------------------- états
+    def _set_primary(self, running: bool, text: str | None = None) -> None:
+        text = text or ("  Arrêter" if running else "  Démarrer la surveillance")
+        state = "true" if running else "false"
+        if self.start_btn.text() == text and self.start_btn.property("running") == state:
+            return self._secondary(running)
+        self.start_btn.setText(text)
+        self.start_btn.setIcon(glyph_icon("stop" if running else "play",
+                                          DANGER if running else "#07101F", 16))
+        self.start_btn.setToolTip("Arrêter la surveillance" if running else "")
+        self.start_btn.setProperty("running", state)
+        self.start_btn.style().unpolish(self.start_btn)
+        self.start_btn.style().polish(self.start_btn)
+        self.start_btn.updateGeometry()  # la marge change avec le style : recalcul de la taille
+        self._secondary(running)
+
+    def _secondary(self, running: bool) -> None:
+        self.pause_btn.setVisible(running)
+        self.calib_btn.setVisible(running)
+
+    def set_idle(self, profile_label: str, camera_label: str) -> None:
+        self._set_primary(False)
+        self.gauge.set_idle("power")
+        self.pill.set_state("À l'arrêt", MUTED)
+        self.title.setText("Prêt à veiller sur vous")
+        self.sentence.setText("Fatigue Guard vous prévient si vous vous endormez "
+                              "ou si votre attention décroche.")
+        self.meta.setText(" · ".join(x for x in (profile_label, camera_label) if x))
+        for t in self._tiles:
+            t.set("—", FAINT)
+        self.video.set_border("#222D40")
+
+    def set_starting(self, message: str) -> None:
+        self._set_primary(True)
+        self.pause_btn.hide()
+        self.calib_btn.hide()
+        self.gauge.set_idle("camera")
+        self.pill.set_state("Démarrage", ACCENT)
+        self.title.setText("Démarrage…")
+        self.sentence.setText(message or "Préparation de la caméra et du modèle de visage.")
+
+    def set_paused(self, resume_at: str, profile_label: str) -> None:
+        self._set_primary(False, "  Reprendre maintenant")
+        self.gauge.set_idle("coffee")
+        self.pill.set_state("En pause", VIOLET)
+        self.title.setText("En pause")
+        self.sentence.setText(f"La surveillance reprendra automatiquement à {resume_at}. "
+                              "Profitez-en pour vous lever et regarder au loin.")
+        self.meta.setText(profile_label)
+        for t in self._tiles:
+            t.set("—", FAINT)
+        self.video.set_border("#222D40")
+
+    def set_error(self, message: str) -> None:
+        self._set_primary(False, "  Réessayer")
+        self.gauge.set_idle("warning")
+        self.pill.set_state("Erreur", DANGER)
+        self.title.setText("La surveillance n'a pas pu démarrer")
+        self.sentence.setText(message)
+
+    def show_snapshot(self, snap, view: dict) -> None:
+        if self.start_btn.property("running") != "true":
+            self._set_primary(True)
+        calibrating = view["calibrating"]
+        self.pause_btn.setVisible(True)
+        self.calib_btn.setVisible(not calibrating)
+        if view["score"] is None:
+            self.gauge.set_idle("camera" if calibrating else "people")
+        else:  # même couleur que l'état annoncé, pour ne jamais se contredire
+            self.gauge.set_value(view["score"], view["color"])
+        self.pill.set_state(view["pill"], view["color"])
+        self.title.setText(view["title"])
+        self.sentence.setText(view["sentence"])
+        self.meta.setText(view["meta"])
+
+        perclos = snap.perclos * 100
+        self.t_eyes.set(f"{perclos:.0f} %",
+                        DANGER if perclos > 18 else WARN if perclos > 10 else TEXT)
+        self.t_blinks.set(f"{snap.blink_rate:.0f}" if snap.blink_rate else "—")
+        self.t_yawns.set(str(snap.yawns), WARN if snap.yawns >= 3 else TEXT)
+
+    def set_video_visible(self, on: bool) -> None:
+        self._video_on = on
+        self.video_btn.setText("  Masquer" if on else "  Afficher")
+        self.video_btn.setIcon(glyph_icon("eye_off" if on else "eye", MUTED, 16))
+        self.video_btn.setToolTip("Masquer la vidéo (mode discret)" if on else "Afficher la vidéo")
+
+    def add_alert(self, stamp: str, message: str, level: str) -> None:
+        self.feed.add(stamp, message, LEVEL_COLORS.get(level, ACCENT))
+
+
+# =================================================================== Détails
+class DetailsPage(Page):
+    def __init__(self, parent=None):
+        super().__init__("Détails", "Toutes les mesures, en temps réel.", parent)
+        left, right = columns(self.root, 3, 2)
+
+        chart = Card("Dernière minute", "details")
+        for text, color in (("Vigilance", OK), ("Ouverture des yeux", VIOLET)):
+            chart.header.addWidget(label(f"<span style='color:{color}'>●</span> {text}", "small"))
+        self.spark = Sparkline([("vigilance", OK), ("yeux", VIOLET)])
+        chart.body.addWidget(self.spark, 1)
+        left.addWidget(chart, 1)
+
+        grid = QtWidgets.QGridLayout()
+        grid.setSpacing(14)
+        self.t_perclos = StatTile("eye", "Yeux fermés", "du temps, sur 1 min")
+        self.t_blinks = StatTile("eye", "Clignements", "par minute")
+        self.t_blink_ms = StatTile("timer", "Clignement", "durée moyenne")
+        self.t_yawns = StatTile("sleep", "Bâillements", "sur 5 min")
+        self.t_head = StatTile("people", "Tête", "orientation")
+        self.t_distance = StatTile("ruler", "Distance", "à l'écran")
+        self.t_attention = StatTile("eye", "Attention", "score sur 100")
+        self.t_fatigue = StatTile("health", "Fatigue", "score sur 100")
+        self.t_session = StatTile("clock", "Session", "durée")
+        tiles = (self.t_perclos, self.t_blinks, self.t_blink_ms, self.t_yawns, self.t_head,
+                 self.t_distance, self.t_attention, self.t_fatigue, self.t_session)
+        for i, tile in enumerate(tiles):
+            grid.addWidget(tile, i // 3, i % 3)
+        left.addLayout(grid)
+        self._tiles = tiles
+
+        alerts = Card("Journal des alertes", "ringer")
+        self.feed = AlertFeed(100, "Les alertes de la session s'afficheront ici.",
+                              scrollable=True)
+        alerts.body.addWidget(self.feed, 1)
+        self.footer = label("", "faint", wrap=True)
+        alerts.body.addWidget(self.footer)
+        right.addWidget(alerts, 1)
+        self.reset()
+
+    def reset(self) -> None:
+        self.spark.clear()
+        for t in self._tiles:
+            t.set("—", FAINT)
+
+    def show_snapshot(self, snap) -> None:
+        perclos = snap.perclos * 100
+        self.t_perclos.set(f"{perclos:.0f} %",
+                           DANGER if perclos > 18 else WARN if perclos > 10 else TEXT)
+        self.t_blinks.set(f"{snap.blink_rate:.0f}" if snap.blink_rate else "—")
+        self.t_blink_ms.set(f"{snap.blink_ms:.0f} ms" if snap.blink_ms else "—",
+                            WARN if snap.blink_ms > 400 else TEXT)
+        self.t_yawns.set(str(snap.yawns), WARN if snap.yawns >= 3 else TEXT)
+        if snap.face_present:
+            head, normal = head_label(snap)
+            self.t_head.set(head, TEXT if normal else WARN,
+                            f"lacet {snap.yaw:+.0f}° · tangage {snap.pitch:+.0f}° · "
+                            f"roulis {snap.roll:+.0f}°")
+            close = 0 < snap.distance_cm < TOO_CLOSE_CM
+            self.t_distance.set(f"{snap.distance_cm:.0f} cm" if snap.distance_cm else "—",
+                                WARN if close else TEXT, "trop près" if close else None)
+        else:
+            self.t_head.set("—", FAINT, "visage absent")
+            self.t_distance.set("—", FAINT)
+        self.t_attention.set(f"{snap.attention:.0f}", score_color(snap.attention))
+        self.t_fatigue.set(f"{snap.fatigue:.0f}", score_color(100 - snap.fatigue))
+        self.t_session.set(fmt_duration(snap.session_s))
+
+    def add_alert(self, stamp: str, message: str, level: str) -> None:
+        self.feed.add(stamp, message, LEVEL_COLORS.get(level, ACCENT))
+
+
+# =================================================================== Historique
+class HistoryPage(Page):
+    HEADERS = ["Date", "Profil", "Durée", "Vigilance moy.", "Vigilance min.", "Distrait",
+               "Bâillements", "Alarmes"]
+
+    def __init__(self, parent=None):
+        super().__init__("Historique", "Vos 50 dernières sessions.", parent)
+        tiles = QtWidgets.QHBoxLayout()
+        tiles.setSpacing(14)
+        self.t_count = StatTile("history", "Sessions", "enregistrées")
+        self.t_time = StatTile("clock", "Temps surveillé", "au total")
+        self.t_avg = StatTile("health", "Vigilance", "moyenne")
+        self.t_alarms = StatTile("warning", "Alarmes", "au total")
+        for t in (self.t_count, self.t_time, self.t_avg, self.t_alarms):
+            tiles.addWidget(t)
+        self.root.addLayout(tiles)
+
+        self.table = QtWidgets.QTableWidget(0, len(self.HEADERS))
+        self.table.setHorizontalHeaderLabels(self.HEADERS)
+        self.table.verticalHeader().hide()
+        self.table.setShowGrid(False)
+        self.table.setAlternatingRowColors(True)
+        self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.table.setSelectionMode(QtWidgets.QAbstractItemView.NoSelection)
+        self.table.setFocusPolicy(Qt.NoFocus)
+        self.table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
+        for col in (0, 1):  # date et profil : jamais tronqués
+            self.table.horizontalHeader().setSectionResizeMode(
+                col, QtWidgets.QHeaderView.ResizeToContents)
+        self.table.verticalHeader().setDefaultSectionSize(38)
+        self.root.addWidget(self.table, 1)
+        self.empty = label("Aucune session enregistrée pour l'instant. Les sessions de plus "
+                           "de 10 secondes apparaîtront ici.", "muted")
+        self.root.addWidget(self.empty)
+
+    def refresh(self) -> None:
+        sessions = recent_sessions(50)
+        self.table.setRowCount(len(sessions))
+        for r, s in enumerate(sessions):
+            profile = PROFILES.get(s["profile"])
+            cells = [
+                (datetime.fromtimestamp(s["started"]).strftime("%d/%m/%Y  %H:%M"), TEXT),
+                (profile.label if profile else s["profile"], TEXT),
+                (fmt_duration(s["duration_s"]), TEXT),
+                (f"{s['avg_vigilance']:.0f} %", score_color(s["avg_vigilance"])),
+                (f"{s['min_vigilance']:.0f} %", score_color(s["min_vigilance"])),
+                (fmt_duration(s["distracted_s"]), TEXT),
+                (str(s["yawns"]), TEXT),
+                (str(s["alarms"]), DANGER if s["alarms"] else TEXT),
+            ]
+            for c, (text, color) in enumerate(cells):
+                item = QtWidgets.QTableWidgetItem(text)
+                item.setTextAlignment(Qt.AlignCenter)
+                item.setForeground(QtGui.QBrush(QtGui.QColor(color)))
+                self.table.setItem(r, c, item)
+        self.empty.setVisible(not sessions)
+        self.table.setVisible(bool(sessions))
+        total = sum(s["duration_s"] for s in sessions)
+        self.t_count.set(str(len(sessions)) if sessions else "—")
+        self.t_time.set(fmt_duration(total) if sessions else "—")
+        if total > 0:
+            avg = sum(s["avg_vigilance"] * s["duration_s"] for s in sessions) / total
+            self.t_avg.set(f"{avg:.0f} %", score_color(avg))
+        else:
+            self.t_avg.set("—")
+        alarms = sum(s["alarms"] for s in sessions)
+        self.t_alarms.set(str(alarms) if sessions else "—", DANGER if alarms else TEXT)
+
+
+# =================================================================== Réglages
+class SettingsPage(Page):
+    changed = QtCore.Signal(str, object)
+    test_alarm = QtCore.Signal()
+    autostart_changed = QtCore.Signal(bool)
+
+    def __init__(self, autostart_supported: bool, parent=None):
+        super().__init__("Réglages", "Enregistrés automatiquement.", parent)
+        scroll = QtWidgets.QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        content = QtWidgets.QWidget()
+        col = QtWidgets.QVBoxLayout(content)
+        col.setContentsMargins(0, 0, 12, 0)
+        col.setSpacing(18)
+        scroll.setWidget(content)
+        self.root.addWidget(scroll, 1)
+        self._loading = False
+
+        # ---- surveillance
+        sec = self._section(col, "Surveillance", "eye")
+        self.profile = QtWidgets.QComboBox()
+        for key, p in PROFILES.items():
+            self.profile.addItem(p.label, key)
+        self.profile_desc = label("", "small", wrap=True)
+        self._row(sec, "Profil d'utilisation", "Adapte les seuils et les alertes à votre activité.",
+                  self.profile)
+        sec.body.addWidget(self.profile_desc)
+        self.profile.currentIndexChanged.connect(
+            lambda: self._emit("profile", self.profile.currentData()))
+        sec.body.addWidget(Separator())
+        self.camera = QtWidgets.QComboBox()
+        for i in range(6):
+            self.camera.addItem("Caméra intégrée (0)" if i == 0 else f"Caméra {i}", i)
+        self.camera.currentIndexChanged.connect(
+            lambda: self._emit("camera", self.camera.currentData()))
+        self.camera_row = self._row(sec, "Caméra", "Pris en compte au prochain démarrage.",
+                                    self.camera)
+        sec.body.addWidget(Separator())
+        self.start_on_launch = self._toggle(
+            sec, "start_on_launch", "Démarrer la surveillance à l'ouverture",
+            "Lance la caméra dès que l'application s'ouvre.")
+
+        # ---- alertes
+        sec = self._section(col, "Alertes", "ringer")
+        self.sound = self._toggle(sec, "sound", "Sons", "Un son accompagne chaque alerte.")
+        sec.body.addWidget(Separator())
+        self.volume = self._combo(sec, "volume", "Volume", "Volume des sons d'alerte.",
+                                  [(VOLUME_LABELS[v], v) for v in VOLUMES])
+        sec.body.addWidget(Separator())
+        self.fullscreen = self._toggle(
+            sec, "fullscreen_alarm", "Alarme plein écran",
+            "En cas d'endormissement, une alarme couvre l'écran et sonne jusqu'à ce que vous "
+            "cliquiez sur « Je suis réveillé ». Elle devient plus forte après 10 s.")
+        test = QtWidgets.QPushButton("Tester l'alarme")
+        test.setCursor(Qt.PointingHandCursor)
+        test.clicked.connect(self.test_alarm)
+        self._row(sec, "", "", test).layout().setContentsMargins(0, 0, 0, 6)
+        sec.body.addWidget(Separator())
+        self.notify = self._combo(sec, "notify", "Notifications Windows",
+                                  "Quand la fenêtre est cachée ou réduite.",
+                                  [(NOTIFY_LABELS[n], n) for n in NOTIFY_LEVELS])
+        sec.body.addWidget(Separator())
+        self.pause = self._combo(sec, "pause_min", "Durée d'une pause",
+                                 "La surveillance reprend seule à la fin de la pause.",
+                                 [(f"{m} min", m) for m in PAUSE_CHOICES])
+
+        # ---- affichage
+        sec = self._section(col, "Affichage et confidentialité", "shield")
+        self.show_video = self._toggle(
+            sec, "show_video", "Afficher la vidéo",
+            "Désactivé (mode discret), l'image de la caméra n'est jamais affichée ; "
+            "l'analyse continue normalement.")
+        sec.body.addWidget(Separator())
+        self.landmarks = self._toggle(sec, "show_landmarks", "Points du visage",
+                                      "Dessine les contours des yeux et de la bouche sur la vidéo.")
+        sec.body.addWidget(Separator())
+        self.mini = self._toggle(sec, "mini_window", "Mini-fenêtre flottante",
+                                 "Une petite fenêtre toujours visible affiche votre état.")
+
+        # ---- système
+        sec = self._section(col, "Système", "settings")
+        self.autostart = Toggle()
+        self.autostart.setEnabled(autostart_supported)
+        self.autostart.toggled.connect(self._autostart)
+        self._row(sec, "Démarrer avec Windows",
+                  "Fatigue Guard s'ouvre dans la zone de notification à l'ouverture de session "
+                  "et lance la surveillance."
+                  if autostart_supported else "Disponible uniquement sous Windows.",
+                  self.autostart)
+        sec.body.addWidget(Separator())
+        folder = QtWidgets.QPushButton("Ouvrir le dossier")
+        folder.setCursor(Qt.PointingHandCursor)
+        folder.clicked.connect(lambda: QtGui.QDesktopServices.openUrl(
+            QtCore.QUrl.fromLocalFile(str(DATA_DIR))))
+        self._row(sec, "Données locales",
+                  f"Historique et réglages : {DATA_DIR}. Aucune image n'y est enregistrée.",
+                  folder)
+
+        about = label(f"Fatigue Guard {__version__} · Traitement 100 % local, aucune image "
+                      "enregistrée ni envoyée · Licence MIT", "faint", wrap=True)
+        col.addWidget(about)
+        col.addStretch(1)
+
+    # ------------------------------------------------------------ aides
+    def _section(self, col: QtWidgets.QVBoxLayout, title: str, icon: str) -> Card:
+        card = Card(margins=(22, 16, 22, 10))
+        card.body.setSpacing(0)
+        head = QtWidgets.QHBoxLayout()
+        head.setSpacing(8)
+        head.addWidget(IconLabel(icon, 16, ACCENT))
+        head.addWidget(label(title, "sectionTitle"))
+        head.addStretch(1)
+        card.body.addLayout(head)
+        card.body.addSpacing(6)
+        col.addWidget(card)
+        return card
+
+    def _row(self, card: Card, title: str, desc: str, control) -> SettingRow:
+        row = SettingRow(title, desc, control)
+        card.body.addWidget(row)
+        return row
+
+    def _toggle(self, card: Card, key: str, title: str, desc: str) -> Toggle:
+        t = Toggle()
+        t.toggled.connect(lambda on: self._emit(key, on))
+        self._row(card, title, desc, t)
+        return t
+
+    def _combo(self, card: Card, key: str, title: str, desc: str, items) -> QtWidgets.QComboBox:
+        box = QtWidgets.QComboBox()
+        for text, value in items:
+            box.addItem(text, value)
+        box.currentIndexChanged.connect(lambda: self._emit(key, box.currentData()))
+        self._row(card, title, desc, box)
+        return box
+
+    def _emit(self, key: str, value) -> None:
+        if key == "profile":
+            self.profile_desc.setText(PROFILES[value].description)
+        if not self._loading:
+            self.changed.emit(key, value)
+
+    def _autostart(self, on: bool) -> None:
+        if not self._loading:
+            self.autostart_changed.emit(on)
+
+    # ------------------------------------------------------------ données
+    def load(self, s: Settings, autostart_on: bool) -> None:
+        self._loading = True
+        try:
+            self.profile.setCurrentIndex(max(0, self.profile.findData(s.profile)))
+            self.profile_desc.setText(PROFILES[s.profile].description)
+            self.camera.setCurrentIndex(max(0, self.camera.findData(s.camera)))
+            self.start_on_launch.setChecked(s.start_on_launch)
+            self.sound.setChecked(s.sound)
+            self.volume.setCurrentIndex(max(0, self.volume.findData(s.volume)))
+            self.fullscreen.setChecked(s.fullscreen_alarm)
+            self.notify.setCurrentIndex(max(0, self.notify.findData(s.notify)))
+            self.pause.setCurrentIndex(max(0, self.pause.findData(s.pause_min)))
+            self.show_video.setChecked(s.show_video)
+            self.landmarks.setChecked(s.show_landmarks)
+            self.mini.setChecked(s.mini_window)
+            self.autostart.setChecked(autostart_on)
+        finally:
+            self._loading = False
+
+    def set_running(self, running: bool) -> None:
+        self.camera.setEnabled(not running)
+

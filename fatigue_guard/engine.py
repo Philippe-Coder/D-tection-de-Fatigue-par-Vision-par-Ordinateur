@@ -52,6 +52,7 @@ class Engine:
         self.profile = profile if isinstance(profile, Profile) else get_profile(profile)
         self.camera = camera
         self.sound_enabled = sound_enabled
+        self.volume = "normal"   # faible | normal | fort
         self.record = record
         self.use_cnn = use_cnn
         self.on_update = on_update
@@ -205,7 +206,7 @@ class Engine:
                         recorder.add_events(snap.alerts)
                     if self.sound_enabled:
                         worst = max(snap.alerts, key=lambda a: ("info", "warn", "alarm").index(a.level))
-                        sound.play(worst.level)
+                        sound.play(worst.level, self.volume)
                 if self.on_update:
                     self.on_update(frame, snap, face)
         except Exception as exc:  # remonté à l'interface plutôt que de tuer le thread en silence

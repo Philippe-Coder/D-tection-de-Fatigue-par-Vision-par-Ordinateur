@@ -1,0 +1,391 @@
+"""Fenêtres hors tableau de bord : alarme plein écran, pause guidée, mini-fenêtre."""
+from __future__ import annotations
+
+import math
+import time
+
+from PySide6 import QtCore, QtGui, QtWidgets
+from PySide6.QtCore import Qt
+
+from .. import alerts as sound
+from .theme import BG, BORDER, CARD, DANGER, FAINT, MUTED, OK, TEXT, glyph_icon
+from .widgets import Gauge, IconLabel, label
+
+ESCALATE_AFTER_S = 10.0
+
+
+class AlarmOverlay(QtWidgets.QWidget):
+    """Alarme plein écran, au-dessus de tout, qui sonne jusqu'à être acquittée.
+
+    Elle ne se ferme pas toute seule : une personne qui s'endort ne doit pas
+    voir l'alarme disparaître parce qu'elle a bougé la tête une seconde.
+    Au bout de 10 s sans réaction, le son passe à une sirène plus forte.
+    """
+
+    acknowledged = QtCore.Signal()
+    pause_requested = QtCore.Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent, Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
+                         | Qt.Tool)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setWindowTitle("Alarme — Fatigue Guard")
+        self._since = 0.0
+        self._escalated = False
+        self._sound = True
+        self._volume = "normal"
+
+        root = QtWidgets.QVBoxLayout(self)
+        root.addStretch(1)
+        panel = QtWidgets.QFrame()
+        panel.setObjectName("alarmPanel")
+        panel.setStyleSheet(
+            f"QFrame#alarmPanel {{ background: rgba(14, 6, 10, 0.92); border-radius: 28px;"
+            f" border: 2px solid {DANGER}; }}")
+        panel.setFixedWidth(640)
+        lay = QtWidgets.QVBoxLayout(panel)
+        lay.setContentsMargins(48, 40, 48, 36)
+        lay.setSpacing(14)
+
+        icon = IconLabel("warning", 56, DANGER)
+        icon.setFixedSize(80, 80)
+        lay.addWidget(icon, 0, Qt.AlignHCenter)
+        self.title = label("RÉVEILLEZ-VOUS !")
+        self.title.setAlignment(Qt.AlignCenter)
+        self.title.setStyleSheet(
+            "font-family: 'Segoe UI Variable Display', 'Segoe UI'; font-size: 44px;"
+            " font-weight: 800; color: #FFFFFF;")
+        lay.addWidget(self.title)
+        self.message = label("", wrap=True)
+        self.message.setAlignment(Qt.AlignCenter)
+        self.message.setStyleSheet("font-size: 18px; color: #F3D6DC;")
+        lay.addWidget(self.message)
+        self.elapsed = label("")
+        self.elapsed.setAlignment(Qt.AlignCenter)
+        self.elapsed.setStyleSheet(f"font-size: 13px; color: {MUTED};")
+        lay.addWidget(self.elapsed)
+        lay.addSpacing(14)
+
+        self.ack_btn = QtWidgets.QPushButton("  Je suis réveillé")
+        self.ack_btn.setIcon(glyph_icon("check", "#FFFFFF", 20))
+        self.ack_btn.setIconSize(QtCore.QSize(20, 20))
+        self.ack_btn.setCursor(Qt.PointingHandCursor)
+        self.ack_btn.setMinimumHeight(60)
+        self.ack_btn.setStyleSheet(
+            f"QPushButton {{ background: {DANGER}; color: #FFFFFF; border: none;"
+            " border-radius: 16px; font-size: 20px; font-weight: 700; }"
+            " QPushButton:hover { background: #FF7A8E; }"
+            " QPushButton:focus { border: 3px solid #FFFFFF; }")
+        self.ack_btn.clicked.connect(self._acknowledge)
+        lay.addWidget(self.ack_btn)
+
+        self.pause_btn = QtWidgets.QPushButton("Je fais une pause (15 min)")
+        self.pause_btn.setCursor(Qt.PointingHandCursor)
+        self.pause_btn.setStyleSheet(
+            "QPushButton { background: transparent; color: #F3D6DC; border: 1px solid"
+            " rgba(255,255,255,0.25); border-radius: 12px; padding: 10px; font-size: 14px; }"
+            " QPushButton:hover { background: rgba(255,255,255,0.08); }")
+        self.pause_btn.clicked.connect(self._pause)
+        lay.addWidget(self.pause_btn)
+        hint = label("Entrée ou Espace : je suis réveillé")
+        hint.setAlignment(Qt.AlignCenter)
+        hint.setStyleSheet(f"font-size: 12px; color: {FAINT};")
+        lay.addWidget(hint)
+
+        row = QtWidgets.QHBoxLayout()
+        row.addStretch(1)
+        row.addWidget(panel)
+        row.addStretch(1)
+        root.addLayout(row)
+        root.addStretch(1)
+
+        self._timer = QtCore.QTimer(self)
+        self._timer.timeout.connect(self._tick)
+
+    # ----------------------------------------------------------------- API
+    def raise_alarm(self, message: str, *, sound_on: bool, volume: str, pause_min: int) -> None:
+        self.message.setText(message)
+        self.pause_btn.setText(f"Je fais une pause ({pause_min} min)")
+        if self.isVisible():
+            return
+        self._sound, self._volume = sound_on, volume
+        self._since = time.monotonic()
+        self._escalated = False
+        screen = (QtGui.QGuiApplication.screenAt(QtGui.QCursor.pos())
+                  or QtGui.QGuiApplication.primaryScreen())
+        self.setGeometry(screen.geometry())
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self.ack_btn.setFocus()
+        if self._sound:
+            sound.loop("alarm", volume)
+        self._tick()
+        self._timer.start(50)
+
+    def dismiss(self) -> None:
+        self._timer.stop()
+        sound.stop()
+        self.hide()
+
+    # ------------------------------------------------------------ interne
+    def _acknowledge(self) -> None:
+        self.dismiss()
+        self.acknowledged.emit()
+
+    def _pause(self) -> None:
+        self.dismiss()
+        self.pause_requested.emit()
+
+    def _tick(self) -> None:
+        elapsed = time.monotonic() - self._since
+        self.elapsed.setText(f"Alarme depuis {elapsed:.0f} s")
+        if not self._escalated and elapsed >= ESCALATE_AFTER_S:
+            self._escalated = True
+            self.title.setText("RÉVEILLEZ-VOUS !!")
+            if self._sound:
+                sound.loop("siren", self._volume)
+        self.update()
+
+    def keyPressEvent(self, e: QtGui.QKeyEvent) -> None:
+        if e.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space, Qt.Key_Escape):
+            self._acknowledge()
+        else:
+            super().keyPressEvent(e)
+
+    def closeEvent(self, e: QtGui.QCloseEvent) -> None:  # Alt+F4 vaut acquittement
+        self._acknowledge()
+        e.accept()
+
+    def paintEvent(self, _e) -> None:
+        p = QtGui.QPainter(self)
+        speed = 9 if self._escalated else 5
+        pulse = 0.5 + 0.5 * math.sin(time.monotonic() * speed)
+        p.fillRect(self.rect(), QtGui.QColor(6, 4, 8, 215))
+        red = QtGui.QColor(DANGER)
+        red.setAlphaF(0.20 + 0.25 * pulse)
+        grad = QtGui.QRadialGradient(QtCore.QPointF(self.rect().center()),
+                                     max(self.width(), self.height()) * 0.7)
+        grad.setColorAt(0.0, QtGui.QColor(0, 0, 0, 0))
+        grad.setColorAt(1.0, red)
+        p.fillRect(self.rect(), grad)
+        p.end()
+
+
+class CountdownRing(QtWidgets.QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(170, 170)
+        self.fraction = 1.0
+        self.text = ""
+
+    def paintEvent(self, _e) -> None:
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        r = QtCore.QRectF(10, 10, self.width() - 20, self.height() - 20)
+        p.setPen(QtGui.QPen(QtGui.QColor(BORDER), 10, Qt.SolidLine, Qt.RoundCap))
+        p.drawEllipse(r)
+        p.setPen(QtGui.QPen(QtGui.QColor(OK), 10, Qt.SolidLine, Qt.RoundCap))
+        p.drawArc(r, 90 * 16, int(360 * 16 * self.fraction))
+        font = QtGui.QFont("Segoe UI Variable Display")
+        font.setPixelSize(44)
+        font.setBold(True)
+        p.setFont(font)
+        p.setPen(QtGui.QColor(TEXT))
+        p.drawText(r, Qt.AlignCenter, self.text)
+        p.end()
+
+
+class BreakDialog(QtWidgets.QDialog):
+    """Pause guidée 20-20-20 : 20 s à regarder au loin."""
+
+    DURATION_S = 20
+
+    def __init__(self, parent=None):
+        super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setWindowTitle("Pause pour les yeux")
+        outer = QtWidgets.QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        panel = QtWidgets.QFrame()
+        panel.setStyleSheet(f"QFrame {{ background: {CARD}; border: 1px solid {BORDER};"
+                            " border-radius: 22px; }")
+        outer.addWidget(panel)
+        lay = QtWidgets.QVBoxLayout(panel)
+        lay.setContentsMargins(36, 30, 36, 26)
+        lay.setSpacing(12)
+        title = label("Pause pour les yeux", "pageTitle")
+        title.setAlignment(Qt.AlignCenter)
+        title.setStyleSheet("border: none;")
+        lay.addWidget(title)
+        self.ring = CountdownRing()
+        lay.addWidget(self.ring, 0, Qt.AlignHCenter)
+        self.text = label("", wrap=True)
+        self.text.setAlignment(Qt.AlignCenter)
+        self.text.setStyleSheet("font-size: 15px; border: none;")
+        self.text.setMinimumWidth(340)
+        lay.addWidget(self.text)
+        self.button = QtWidgets.QPushButton("Passer")
+        self.button.setCursor(Qt.PointingHandCursor)
+        self.button.clicked.connect(self.accept)
+        lay.addWidget(self.button, 0, Qt.AlignHCenter)
+        self._timer = QtCore.QTimer(self)
+        self._timer.timeout.connect(self._tick)
+        self._start = 0.0
+
+    def exec(self) -> int:  # noqa: A003 (API Qt)
+        self._start = time.monotonic()
+        self._timer.start(50)
+        self._tick()
+        return super().exec()
+
+    def _tick(self) -> None:
+        left = self.DURATION_S - (time.monotonic() - self._start)
+        if left <= 0:
+            self._timer.stop()
+            self.ring.fraction = 0.0
+            self.ring.text = "✓"
+            self.text.setText("C'est fait. Vos yeux vous remercient !")
+            self.button.setText("Fermer")
+            sound.play("info")
+            QtCore.QTimer.singleShot(2500, self.accept)
+        else:
+            self.ring.fraction = left / self.DURATION_S
+            self.ring.text = f"{math.ceil(left)}"
+            self.text.setText("Regardez un point éloigné d'au moins 6 mètres,\n"
+                              "et clignez lentement des yeux.")
+        self.ring.update()
+
+    def reject(self) -> None:
+        self._timer.stop()
+        super().reject()
+
+    def accept(self) -> None:
+        self._timer.stop()
+        super().accept()
+
+
+class MiniWindow(QtWidgets.QWidget):
+    """Petite fenêtre flottante, toujours visible, déplaçable à la souris."""
+
+    open_requested = QtCore.Signal()
+    toggle_requested = QtCore.Signal()
+    closed = QtCore.Signal()
+    moved = QtCore.Signal(int, int)
+
+    def __init__(self, parent=None):
+        super().__init__(parent, Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
+                         | Qt.Tool)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setWindowTitle("Fatigue Guard — mini")
+        self.setFixedSize(330, 84)
+        self._drag: QtCore.QPoint | None = None
+        self._color = MUTED
+
+        lay = QtWidgets.QHBoxLayout(self)
+        lay.setContentsMargins(12, 10, 8, 10)
+        lay.setSpacing(10)
+        self.gauge = Gauge(minimum=60, thickness=0.11, show_caption=False)
+        self.gauge.setFixedSize(62, 62)
+        lay.addWidget(self.gauge)
+        texts = QtWidgets.QVBoxLayout()
+        texts.setSpacing(0)
+        self.state = label("À l'arrêt")
+        self.state.setStyleSheet("font-size: 15px; font-weight: 700;")
+        self.detail = label("Surveillance à l'arrêt", "small")
+        self.detail.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
+        texts.addStretch(1)
+        texts.addWidget(self.state)
+        texts.addWidget(self.detail)
+        texts.addStretch(1)
+        lay.addLayout(texts, 1)
+
+        buttons = QtWidgets.QVBoxLayout()
+        buttons.setSpacing(2)
+        self.toggle_btn = self._small_button("play", "Démarrer la surveillance")
+        self.toggle_btn.clicked.connect(self.toggle_requested)
+        open_btn = self._small_button("openwin", "Ouvrir le tableau de bord")
+        open_btn.clicked.connect(self.open_requested)
+        close_btn = self._small_button("close", "Fermer la mini-fenêtre")
+        close_btn.clicked.connect(self._close)
+        top = QtWidgets.QHBoxLayout()
+        top.setSpacing(0)
+        top.addWidget(self.toggle_btn)
+        top.addWidget(open_btn)
+        top.addWidget(close_btn)
+        buttons.addLayout(top)
+        buttons.addStretch(1)
+        lay.addLayout(buttons)
+
+    @staticmethod
+    def _small_button(icon: str, tip: str) -> QtWidgets.QPushButton:
+        b = QtWidgets.QPushButton()
+        b.setObjectName("ghost")
+        b.setIcon(glyph_icon(icon, MUTED, 13))
+        b.setFixedSize(28, 28)
+        b.setToolTip(tip)
+        b.setAccessibleName(tip)
+        b.setCursor(Qt.PointingHandCursor)
+        return b
+
+    def set_running(self, running: bool) -> None:
+        self.toggle_btn.setIcon(glyph_icon("pause" if running else "play", MUTED, 13))
+        tip = "Arrêter la surveillance" if running else "Démarrer la surveillance"
+        self.toggle_btn.setToolTip(tip)
+        self.toggle_btn.setAccessibleName(tip)
+
+    def show_state(self, state: str, detail: str, color: str, score: float | None) -> None:
+        self.state.setText(state)
+        self.state.setStyleSheet(f"font-size: 15px; font-weight: 700; color: {color};")
+        fm = self.detail.fontMetrics()
+        self.detail.setText(fm.elidedText(detail, Qt.ElideRight, max(80, self.detail.width())))
+        self.detail.setToolTip(detail)
+        if score is None:
+            self.gauge.set_idle("power")
+        else:
+            self.gauge.set_value(score, color)
+        if color != self._color:
+            self._color = color
+            self.update()
+
+    def _close(self) -> None:
+        self.hide()
+        self.closed.emit()
+
+    def paintEvent(self, _e) -> None:
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        r = QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        p.setBrush(QtGui.QColor(BG))
+        border = QtGui.QColor(self._color)
+        border.setAlphaF(0.6)
+        p.setPen(QtGui.QPen(border, 1.5))
+        p.drawRoundedRect(r, 18, 18)
+        p.end()
+
+    def mousePressEvent(self, e: QtGui.QMouseEvent) -> None:
+        if e.button() == Qt.LeftButton:
+            self._drag = e.globalPosition().toPoint() - self.frameGeometry().topLeft()
+
+    def mouseMoveEvent(self, e: QtGui.QMouseEvent) -> None:
+        if self._drag is not None and e.buttons() & Qt.LeftButton:
+            self.move(e.globalPosition().toPoint() - self._drag)
+
+    def mouseReleaseEvent(self, _e) -> None:
+        if self._drag is not None:
+            self._drag = None
+            self.moved.emit(self.x(), self.y())
+
+    def mouseDoubleClickEvent(self, _e) -> None:
+        self.open_requested.emit()
+
+    def place(self, pos: list[int] | None) -> None:
+        """Position mémorisée si elle est encore visible, sinon en bas à droite."""
+        if pos:
+            point = QtCore.QPoint(*pos)
+            if QtGui.QGuiApplication.screenAt(point + QtCore.QPoint(20, 20)):
+                self.move(point)
+                return
+        area = QtGui.QGuiApplication.primaryScreen().availableGeometry()
+        self.move(area.right() - self.width() - 24, area.bottom() - self.height() - 24)
+
