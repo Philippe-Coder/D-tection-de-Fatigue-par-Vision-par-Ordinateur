@@ -109,7 +109,7 @@ Un assistant de cinq étapes vous accueille : présentation, choix de votre usag
 |---|---|
 | **Accueil** | votre état en un coup d'œil (score, phrase claire), bouton Démarrer / Arrêter, Pause, Recalibrer, aperçu caméra, dernières alertes |
 | **Détails** | courbes de la dernière minute, toutes les mesures (yeux, clignements, bâillements, tête, distance…), journal des alertes |
-| **Historique** | bilan et tableau de vos 50 dernières sessions |
+| **Historique** | sur 7, 30 ou 90 jours : vigilance moyenne par jour, heures où la fatigue apparaît, bilan et tableau des sessions |
 | **Réglages** | profil, caméra, sons et volume, alarme plein écran, notifications, durée des pauses, mode discret, mini-fenêtre, démarrage avec Windows |
 
 Raccourcis : `Ctrl+1` à `Ctrl+4` pour changer de page.
@@ -119,6 +119,8 @@ Raccourcis : `Ctrl+1` à `Ctrl+4` pour changer de page.
 - **Pause guidée 20-20-20** : proposée quand vous travaillez depuis longtemps ; 20 s à regarder au loin, avec compte à rebours.
 - **Mini-fenêtre** : petite fenêtre toujours visible, déplaçable, avec votre score et votre état.
 - **Mode discret** : la vidéo n'est jamais affichée, l'analyse continue normalement.
+- **Qualité de l'image** : si un problème dure plus de quelques secondes, un bandeau l'explique avec un conseil concret. Les problèmes détectés sont une pièce trop sombre, le contre-jour, un visage surexposé, trop loin ou flou, et une caméra trop lente. Le bandeau disparaît dès que c'est corrigé. Fenêtre cachée, vous recevez une notification, une seule fois par problème. Le message est aussi transmis aux extensions.
+- **Tendances** : l'historique montre vos journées les plus difficiles et les heures où la fatigue apparaît, pour placer vos pauses au bon moment. Survolez une colonne, ou parcourez-les avec les flèches du clavier, pour voir le détail.
 - **Thème clair ou sombre** : par défaut, il suit le mode de Windows, y compris quand celui-ci change. Les deux palettes respectent un contraste d'au moins 4,5:1 (norme WCAG AA), et l'état est toujours écrit en toutes lettres, jamais signalé par la couleur seule.
 
 Les réglages sont enregistrés automatiquement dans `~/.fatigue_guard/settings.json`.
@@ -218,9 +220,10 @@ fatigue_guard/
 ├── eye_cnn.py     CNN d'état des yeux, inférence ONNX via OpenCV
 ├── analyzer.py    analyse temporelle, score de vigilance, alertes
 ├── engine.py      boucle caméra dans un thread dédié
+├── quality.py     qualité de l'image : éclairage, contre-jour, flou, distance, fluidité
 ├── alerts.py      sons d'alerte (volume, boucle d'alarme)
 ├── settings.py    réglages de l'utilisateur (JSON)
-├── storage.py     historique SQLite
+├── storage.py     historique SQLite, bilans par jour et par heure
 ├── server.py      serveur d'état local pour les extensions
 ├── ui/            tableau de bord PySide6
 │   ├── theme.py     palette, feuille de style, icônes Fluent
@@ -275,7 +278,7 @@ pip install -e ".[dev]"
 pytest
 ```
 
-Les tests simulent des scénarios complets (clignements normaux, micro-sommeil, bâillements, parole, regard détourné, absence…) avec une horloge virtuelle. L'interface est aussi testée hors écran : alarme et acquittement, pause et reprise, réglages enregistrés, mode discret, mini-fenêtre.
+Les tests simulent des scénarios complets (clignements normaux, micro-sommeil, bâillements, parole, regard détourné, absence…) avec une horloge virtuelle. L'interface est aussi testée hors écran : alarme et acquittement, pause et reprise, réglages enregistrés, mode discret, mini-fenêtre, graphiques de l'historique et bandeau de qualité. La qualité d'image est testée sur des images synthétiques : sombre, contre-jour, floue, visage lointain.
 
 ## Dépannage
 

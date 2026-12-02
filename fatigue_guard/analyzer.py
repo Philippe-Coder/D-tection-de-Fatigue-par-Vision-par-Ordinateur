@@ -110,6 +110,7 @@ class Snapshot:
     calibration: float = 0.0
     alarm: bool = False
     reason: str = ""
+    quality: str = ""          # problème d'image en cours (code de quality.ISSUES), sinon ""
     alerts: list[Alert] = field(default_factory=list)
 
     def to_dict(self) -> dict:

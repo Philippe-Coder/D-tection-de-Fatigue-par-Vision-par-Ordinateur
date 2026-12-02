@@ -4,6 +4,7 @@ from __future__ import annotations
 import sqlite3
 import time
 from contextlib import closing
+from datetime import date, datetime, timedelta
 
 from .config import DATA_DIR, DB_PATH
 
@@ -30,6 +31,8 @@ CREATE TABLE IF NOT EXISTS events (
     level TEXT NOT NULL,
     message TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_sessions_started ON sessions(started);
+CREATE INDEX IF NOT EXISTS idx_events_t ON events(t);
 """
 
 
@@ -102,3 +105,73 @@ def recent_sessions(limit: int = 20, path=None) -> list[dict]:
             return [dict(r) for r in rows]
     except sqlite3.Error:
         return []
+
+
+# ------------------------------------------------------------------ tendances
+# Alertes qui traduisent de la fatigue (et non une simple distraction).
+FATIGUE_KINDS = ("microsleep", "drowsy", "sleep_posture", "sleep_lost", "yawn", "perclos")
+
+
+def _period_start(days: int, now: float | None) -> tuple[date, float]:
+    """Premier jour de la période (inclus) et son horodatage à minuit, heure locale."""
+    today = datetime.fromtimestamp(now if now is not None else time.time()).date()
+    first = today - timedelta(days=days - 1)
+    return first, datetime.combine(first, datetime.min.time()).timestamp()
+
+
+def sessions_in_period(days: int, path=None, now: float | None = None) -> list[dict]:
+    """Sessions terminées commencées pendant les `days` derniers jours, plus récentes d'abord."""
+    _, since = _period_start(days, now)
+    try:
+        with closing(_connect(path)) as conn:
+            rows = conn.execute(
+                "SELECT * FROM sessions WHERE ended IS NOT NULL AND started >= ? "
+                "ORDER BY started DESC", (since,)).fetchall()
+            return [dict(r) for r in rows]
+    except sqlite3.Error:
+        return []
+
+
+def daily_summary(days: int = 14, path=None, now: float | None = None) -> list[dict]:
+    """Un bilan par jour de la période, jours sans session compris (vigilance = None).
+
+    La vigilance du jour est la moyenne des sessions pondérée par leur durée.
+    """
+    first, _ = _period_start(days, now)
+    out = {first + timedelta(days=i): {"day": first + timedelta(days=i), "sessions": 0,
+                                       "duration_s": 0.0, "weighted": 0.0, "alarms": 0,
+                                       "distracted_s": 0.0, "yawns": 0}
+           for i in range(days)}
+    for s in sessions_in_period(days, path, now):
+        d = out.get(datetime.fromtimestamp(s["started"]).date())
+        if d is None:
+            continue
+        d["sessions"] += 1
+        d["duration_s"] += s["duration_s"]
+        d["weighted"] += s["avg_vigilance"] * s["duration_s"]
+        d["alarms"] += s["alarms"]
+        d["distracted_s"] += s["distracted_s"]
+        d["yawns"] += s["yawns"]
+    result = []
+    for d in out.values():
+        weighted = d.pop("weighted")
+        d["vigilance"] = weighted / d["duration_s"] if d["duration_s"] > 0 else None
+        result.append(d)
+    return result
+
+
+def fatigue_by_hour(days: int = 14, path=None, now: float | None = None) -> list[int]:
+    """Nombre d'alertes de fatigue pour chaque heure de la journée (0 à 23)."""
+    _, since = _period_start(days, now)
+    hours = [0] * 24
+    marks = ",".join("?" * len(FATIGUE_KINDS))
+    try:
+        with closing(_connect(path)) as conn:
+            rows = conn.execute(
+                f"SELECT t FROM events WHERE t >= ? AND kind IN ({marks})",
+                (since, *FATIGUE_KINDS)).fetchall()
+    except sqlite3.Error:
+        return hours
+    for (t,) in rows:
+        hours[datetime.fromtimestamp(t).hour] += 1
+    return hours

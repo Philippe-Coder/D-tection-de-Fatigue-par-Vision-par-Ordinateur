@@ -79,6 +79,11 @@ function render(status) {
   else if (status.state === 'ATTENTIF') $('reason').textContent = 'Tout va bien';
   else $('reason').textContent = status.reason || status.state_label;
 
+  // Problème d'image (sombre, contre-jour, flou…) : textContent, jamais de HTML.
+  const quality = running ? status.quality_message || '' : '';
+  $('quality').textContent = quality ? `⚠ ${quality}` : '';
+  $('quality').hidden = !quality;
+
   $('perclos').textContent = running ? `${Math.round(status.perclos * 100)} %` : '—';
   $('blinks').textContent = running && status.blink_rate ? String(Math.round(status.blink_rate)) : '—';
   $('yawns').textContent = running ? String(status.yawns) : '—';

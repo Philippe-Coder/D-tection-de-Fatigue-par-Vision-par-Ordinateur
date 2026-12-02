@@ -10,12 +10,12 @@ from .. import __version__
 from ..analyzer import HEAD_BACK_DEG, HEAD_TILT_DEG, TOO_CLOSE_CM
 from ..config import DATA_DIR, PROFILES
 from ..settings import NOTIFY_LEVELS, VOLUMES, Settings
-from ..storage import recent_sessions
+from ..storage import daily_summary, fatigue_by_hour, sessions_in_period
 from .theme import (ACCENT, BORDER, DANGER, FAINT, LEVEL_COLORS, MUTED, OK, ON_ACCENT, TEXT,
                     THEME_LABELS, THEMES, VIOLET, WARN, glyph_icon, qcolor, style)
-from .widgets import (AlertFeed, Card, Gauge, IconLabel, Separator, SettingRow, Sparkline,
-                      StatePill, StatTile, Toggle, VideoView, fmt_duration, icon_button, label,
-                      score_color)
+from .widgets import (AlertFeed, Card, ColumnChart, Gauge, IconLabel, Segmented, Separator,
+                      SettingRow, Sparkline, StatePill, StatTile, Toggle, VideoView, fmt_duration,
+                      icon_button, label, score_color)
 
 PAUSE_CHOICES = (5, 10, 15, 30, 60)
 NOTIFY_LABELS = {"toutes": "Toutes les alertes", "importantes": "Alertes importantes",
@@ -50,10 +50,12 @@ class Banner(QtWidgets.QFrame):
     """Bandeau d'information avec une action facultative."""
 
     action = QtCore.Signal()
+    dismissed = QtCore.Signal()
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, tone: str = "info"):
         super().__init__(parent)
         self.setObjectName("banner")
+        self.setProperty("tone", tone)
         lay = QtWidgets.QHBoxLayout(self)
         lay.setContentsMargins(16, 10, 10, 10)
         lay.setSpacing(12)
@@ -66,9 +68,13 @@ class Banner(QtWidgets.QFrame):
         self.button.clicked.connect(self._act)
         lay.addWidget(self.button)
         close = icon_button("close", "Masquer ce message", size=12)
-        close.clicked.connect(self.hide)
+        close.clicked.connect(self._dismiss)
         lay.addWidget(close)
         self.hide()
+
+    def _dismiss(self) -> None:
+        self.hide()
+        self.dismissed.emit()
 
     def show_message(self, text: str, icon: str = "info", color: str = ACCENT,
                      button: str = "") -> None:
@@ -140,6 +146,12 @@ class HomePage(Page):
 
         self.banner = Banner()
         self.root.addWidget(self.banner)
+        # Qualité d'image : visible tant que le problème dure, retiré dès qu'il est corrigé.
+        self.quality_banner = Banner(tone="warn")
+        self.quality_banner.dismissed.connect(self._quality_dismissed)
+        self.root.addWidget(self.quality_banner)
+        self._quality_code = ""
+        self._quality_hidden: set[str] = set()
 
         left, right = columns(self.root, 3, 2)
 
@@ -330,6 +342,26 @@ class HomePage(Page):
     def add_alert(self, stamp: str, message: str, level: str) -> None:
         self.feed.add(stamp, message, LEVEL_COLORS.get(level, ACCENT))
 
+    def set_quality(self, issue) -> None:
+        """Affiche (ou retire) le problème d'image en cours ; None = image correcte."""
+        code = issue.code if issue else ""
+        if code == self._quality_code:
+            return
+        self._quality_code = code
+        if issue is None or code in self._quality_hidden:
+            self.quality_banner.hide()
+            return
+        self.quality_banner.show_message(f"<b>{issue.title}.</b> {issue.advice}", issue.icon, WARN)
+
+    def reset_quality(self) -> None:
+        """Nouvelle session : les messages masqués peuvent réapparaître."""
+        self._quality_hidden.clear()
+        self.set_quality(None)
+
+    def _quality_dismissed(self) -> None:
+        if self._quality_code:
+            self._quality_hidden.add(self._quality_code)
+
 
 # =================================================================== Détails
 class DetailsPage(Page):
@@ -408,15 +440,87 @@ class DetailsPage(Page):
 
 
 # =================================================================== Historique
+WEEKDAYS = ("lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche")
+MONTHS = ("janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août",
+          "septembre", "octobre", "novembre", "décembre")
+
+
+def long_date(day) -> str:
+    return f"{WEEKDAYS[day.weekday()].capitalize()} {day.day} {MONTHS[day.month - 1]}"
+
+
+def count_ticks(top: int) -> list[tuple[float, str]]:
+    """Graduations rondes (0, milieu, haut) pour un nombre d'événements."""
+    upper = 2
+    for nice in (2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 400, 600, 800, 1000):
+        upper = nice
+        if nice >= top:
+            break
+    return [(0, "0"), (upper / 2, f"{upper // 2}"), (upper, f"{upper}")]
+
+
+def daily_points(days: list[dict]) -> tuple[list[dict], int | None, str]:
+    """Colonnes « vigilance par jour », jour à signaler et phrase de synthèse."""
+    points = []
+    for d in days:
+        day, vig = d["day"], d["vigilance"]
+        if vig is None:
+            tip = f"{long_date(day)}\nAucune session"
+        else:
+            tip = (f"{long_date(day)}\nVigilance moyenne : {vig:.0f} %\n"
+                   f"Temps surveillé : {fmt_duration(d['duration_s'])}\n"
+                   f"Sessions : {d['sessions']} · alarmes : {d['alarms']}")
+        points.append({"label": day.strftime("%d/%m"), "value": vig, "tip": tip,
+                       "text": f"{vig:.0f} %" if vig is not None else ""})
+    filled = [i for i, d in enumerate(days) if d["vigilance"] is not None]
+    if not filled:
+        return points, None, "Lancez une surveillance : vos journées s'afficheront ici."
+    low = min(filled, key=lambda i: days[i]["vigilance"])
+    if len(filled) == 1:
+        summary = f"Une seule journée surveillée : {days[low]['vigilance']:.0f} % de vigilance."
+    else:
+        summary = (f"Journée la plus difficile : {long_date(days[low]['day']).lower()} "
+                   f"({days[low]['vigilance']:.0f} %).")
+    return points, low, summary
+
+
+def hourly_points(hours: list[int]) -> tuple[list[dict], int | None, str]:
+    """Colonnes « alertes de fatigue par heure », heure de pointe et conseil."""
+    points = [{"label": f"{h} h", "value": n or None,
+               "tip": f"De {h} h à {(h + 1) % 24} h\n"
+                      + (f"{n} alerte{'s' if n > 1 else ''} de fatigue" if n
+                         else "Aucune alerte de fatigue"),
+               "text": str(n)} for h, n in enumerate(hours)]
+    total = sum(hours)
+    if not total:
+        return points, None, "Aucune alerte de fatigue sur cette période."
+    peak = max(range(24), key=lambda h: hours[h])
+    if total < 3:
+        return points, peak, "Encore trop peu d'alertes pour dégager une tendance."
+    return points, peak, (f"Pic entre {peak} h et {(peak + 1) % 24} h : prévoyez une pause "
+                          "un peu avant.")
+
+
 class HistoryPage(Page):
     HEADERS = ["Date", "Profil", "Durée", "Vigilance moy.", "Vigilance min.", "Distrait",
                "Bâillements", "Alarmes"]
+    PERIODS = ((7, "7 jours"), (30, "30 jours"), (90, "90 jours"))
 
     def __init__(self, parent=None):
-        super().__init__("Historique", "Vos 50 dernières sessions.", parent)
+        super().__init__("Historique", "Vos tendances et vos sessions.", parent)
+        self.days = 30
+        # Un seul rang de filtres, au-dessus de tout ce qu'il concerne.
+        self.view = Segmented([("tendances", "Tendances"), ("sessions", "Sessions")],
+                              "tendances", "Affichage")
+        self.view.changed.connect(self._set_view)
+        self.period = Segmented(self.PERIODS, self.days, "Période")
+        self.period.changed.connect(self._set_period)
+        self.actions.addWidget(self.view)
+        self.actions.addWidget(self.period)
+
         tiles = QtWidgets.QHBoxLayout()
         tiles.setSpacing(14)
-        self.t_count = StatTile("history", "Sessions", "enregistrées")
+        self.t_count = StatTile("history", "Sessions", "sur la période")
         self.t_time = StatTile("clock", "Temps surveillé", "au total")
         self.t_avg = StatTile("health", "Vigilance", "moyenne")
         self.t_alarms = StatTile("warning", "Alarmes", "au total")
@@ -424,6 +528,32 @@ class HistoryPage(Page):
             tiles.addWidget(t)
         self.root.addLayout(tiles)
 
+        self.stack = QtWidgets.QStackedWidget()
+        self.root.addWidget(self.stack, 1)
+
+        trends = QtWidgets.QWidget()
+        trends_lay = QtWidgets.QVBoxLayout(trends)
+        trends_lay.setContentsMargins(0, 0, 0, 0)
+        left, right = columns(trends_lay, 3, 2)
+        daily = Card("Vigilance moyenne par jour", "health")
+        self.daily_chart = ColumnChart("Aucune session sur cette période.")
+        self.daily_chart.setAccessibleName("Vigilance moyenne par jour")
+        daily.body.addWidget(self.daily_chart, 1)
+        self.daily_note = label("", "small", wrap=True)
+        daily.body.addWidget(self.daily_note)
+        left.addWidget(daily, 1)
+        hourly = Card("Fatigue selon l'heure", "clock")
+        self.hourly_chart = ColumnChart("Aucune alerte de fatigue sur cette période.")
+        self.hourly_chart.setAccessibleName("Alertes de fatigue selon l'heure de la journée")
+        hourly.body.addWidget(self.hourly_chart, 1)
+        self.hourly_note = label("", "small", wrap=True)
+        hourly.body.addWidget(self.hourly_note)
+        right.addWidget(hourly, 1)
+        self.stack.addWidget(trends)
+
+        sessions = QtWidgets.QWidget()
+        sessions_lay = QtWidgets.QVBoxLayout(sessions)
+        sessions_lay.setContentsMargins(0, 0, 0, 0)
         self.table = QtWidgets.QTableWidget(0, len(self.HEADERS))
         self.table.setHorizontalHeaderLabels(self.HEADERS)
         self.table.verticalHeader().hide()
@@ -437,13 +567,32 @@ class HistoryPage(Page):
             self.table.horizontalHeader().setSectionResizeMode(
                 col, QtWidgets.QHeaderView.ResizeToContents)
         self.table.verticalHeader().setDefaultSectionSize(38)
-        self.root.addWidget(self.table, 1)
-        self.empty = label("Aucune session enregistrée pour l'instant. Les sessions de plus "
-                           "de 10 secondes apparaîtront ici.", "muted")
-        self.root.addWidget(self.empty)
+        sessions_lay.addWidget(self.table, 1)
+        self.empty = label("Aucune session sur cette période. Les sessions de plus de "
+                           "10 secondes apparaîtront ici.", "muted")
+        sessions_lay.addWidget(self.empty, 1, Qt.AlignTop)
+        self.stack.addWidget(sessions)
+
+    def _set_view(self, view: str) -> None:
+        self.stack.setCurrentIndex(0 if view == "tendances" else 1)
+
+    def _set_period(self, days: int) -> None:
+        self.days = days
+        self.refresh()
 
     def refresh(self) -> None:
-        sessions = recent_sessions(50)
+        sessions = sessions_in_period(self.days)
+        self._fill_table(sessions)
+        self._fill_tiles(sessions)
+        points, low, note = daily_points(daily_summary(self.days))
+        self.daily_chart.set_data(points, [(0, "0"), (50, "50"), (100, "100")], low, note)
+        self.daily_note.setText(note)
+        points, peak, note = hourly_points(fatigue_by_hour(self.days))
+        top = max((pt["value"] or 0) for pt in points)
+        self.hourly_chart.set_data(points, count_ticks(top), peak, note)
+        self.hourly_note.setText(note)
+
+    def _fill_table(self, sessions: list[dict]) -> None:
         self.table.setRowCount(len(sessions))
         for r, s in enumerate(sessions):
             profile = PROFILES.get(s["profile"])
@@ -464,6 +613,8 @@ class HistoryPage(Page):
                 self.table.setItem(r, c, item)
         self.empty.setVisible(not sessions)
         self.table.setVisible(bool(sessions))
+
+    def _fill_tiles(self, sessions: list[dict]) -> None:
         total = sum(s["duration_s"] for s in sessions)
         self.t_count.set(str(len(sessions)) if sessions else "—")
         self.t_time.set(fmt_duration(total) if sessions else "—")

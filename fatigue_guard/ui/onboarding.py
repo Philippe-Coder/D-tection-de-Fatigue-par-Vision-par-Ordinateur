@@ -11,12 +11,12 @@ from __future__ import annotations
 import time
 
 import cv2
-import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
 from .. import alerts as sound
 from ..config import PROFILES
+from ..quality import assess
 from ..settings import VOLUMES, Settings
 from .theme import (ACCENT, BORDER, FAINT, MUTED, OK, SIDEBAR, TEXT, THEME_LABELS, THEMES, WARN,
                     glyph_icon, make_icon, style)
@@ -26,36 +26,6 @@ PROFILE_ICONS = {"bureau": "monitor", "conduite": "car", "ecran": "eye", "etude"
                  "examen": "education"}
 STEPS = ("Bienvenue", "Votre usage", "Caméra et éclairage", "Préférences", "C'est prêt")
 VOLUME_LABELS = {"faible": "Faible", "normal": "Normal", "fort": "Fort"}
-
-# Seuils du contrôle d'image (luminosité 0-255 du visage, taille relative à l'image).
-DARK_LEVEL = 70
-BRIGHT_LEVEL = 215
-FACE_MIN_W = 0.16
-FACE_MAX_W = 0.55
-
-
-def assess(frame_shape, landmarks: np.ndarray | None, gray: np.ndarray) -> dict:
-    """Évalue l'éclairage et le cadrage d'une image (fonction pure, testée)."""
-    if landmarks is None:
-        return {"face": False, "light": "unknown", "framing": "unknown", "brightness": None}
-    h, w = frame_shape[:2]
-    xs, ys = landmarks[:, 0], landmarks[:, 1]
-    x0, x1 = int(max(0, xs.min()) * w), int(min(1, xs.max()) * w)
-    y0, y1 = int(max(0, ys.min()) * h), int(min(1, ys.max()) * h)
-    face = gray[y0:max(y1, y0 + 1), x0:max(x1, x0 + 1)]
-    brightness = float(face.mean()) if face.size else float(gray.mean())
-    light = "dark" if brightness < DARK_LEVEL else "bright" if brightness > BRIGHT_LEVEL else "ok"
-    width = float(xs.max() - xs.min())
-    cx, cy = float(xs.mean()), float(ys.mean())
-    if width < FACE_MIN_W:
-        framing = "far"
-    elif width > FACE_MAX_W:
-        framing = "close"
-    elif not (0.28 <= cx <= 0.72 and 0.22 <= cy <= 0.78):
-        framing = "off"
-    else:
-        framing = "ok"
-    return {"face": True, "light": light, "framing": framing, "brightness": brightness}
 
 
 class CameraCheck(QtCore.QThread):

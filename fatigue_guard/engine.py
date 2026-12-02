@@ -16,6 +16,7 @@ from .config import Profile, get_profile
 from .detector import Face, FaceDetector
 from .eye_cnn import EyeStateCNN
 from .features import metrics_from_face
+from .quality import QualityMonitor
 from .storage import SessionRecorder
 
 UpdateCallback = Callable[[np.ndarray, Snapshot, "Face | None"], None]
@@ -63,6 +64,7 @@ class Engine:
         self.last_signals: dict = {}   # signaux bruts de la dernière image (diagnostic)
         self.analyzer: FatigueAnalyzer | None = None
         self.fps = 0.0
+        self.quality = QualityMonitor()
         self.cnn_active = False
         self.running = False
         self._thread: threading.Thread | None = None
@@ -101,6 +103,9 @@ class Engine:
         data["running"] = self.running
         data["fps"] = round(self.fps, 1)
         data["profile_label"] = self.profile.label
+        issue = self.quality.issue if self.running else None
+        data["quality"] = issue.code if issue else ""
+        data["quality_message"] = f"{issue.title} : {issue.advice}" if issue else ""
         for key, value in list(data.items()):
             if isinstance(value, float):
                 data[key] = round(value, 2)
@@ -132,6 +137,7 @@ class Engine:
                 )
 
             analyzer = FatigueAnalyzer(self.profile)
+            self.quality.reset()
             if self.record:
                 recorder = SessionRecorder(self.profile.key)
             self.running = True
@@ -189,6 +195,11 @@ class Engine:
                     self.last_signals = {}
 
                 snap = analyzer.update(now, metrics, len(faces))
+                if self.quality.due(now):
+                    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                    self.quality.update(now, gray, face.landmarks if face else None, self.fps)
+                issue = self.quality.issue
+                snap.quality = issue.code if issue else ""
                 self.latest = snap
                 self.analyzer = analyzer
                 dt = now - last

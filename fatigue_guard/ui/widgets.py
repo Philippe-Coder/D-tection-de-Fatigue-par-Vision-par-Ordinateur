@@ -9,7 +9,7 @@ import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
-from .theme import (ACCENT, BORDER, BORDER_STRONG, CARD_2, DANGER, FAINT, MUTED, OK, ON_ACCENT,
+from .theme import (ACCENT, BORDER, BORDER_STRONG, CARD, CARD_2, DANGER, FAINT, MUTED, OK, ON_ACCENT,
                     TEXT, VIDEO_BG, WARN, glyph, glyph_icon, icon_font, qcolor, style)
 
 
@@ -334,7 +334,7 @@ class Sparkline(QtWidgets.QWidget):
         p.setFont(font)
         for frac, text in ((0.0, "100"), (0.5, "50"), (1.0, "0")):
             y = top + (bottom - top) * frac
-            p.setPen(QtGui.QPen(qcolor(BORDER), 1, Qt.DashLine))
+            p.setPen(QtGui.QPen(qcolor(BORDER), 1))
             p.drawLine(QtCore.QPointF(left, y), QtCore.QPointF(w, y))
             p.setPen(qcolor(FAINT))
             p.drawText(QtCore.QRectF(0, y - 7, left - 6, 14), Qt.AlignRight | Qt.AlignVCenter, text)
@@ -372,6 +372,226 @@ class Sparkline(QtWidgets.QWidget):
             p.setPen(QtGui.QPen(qcolor(color), 2 if i == 0 else 1.4))
             p.drawPath(path)
         p.end()
+
+
+class ColumnChart(QtWidgets.QWidget):
+    """Histogramme d'une seule série, en colonnes fines.
+
+    Survol ou flèches du clavier : infobulle détaillée de la colonne. Une
+    seule valeur est écrite sur le graphique (celle qui compte) ; l'axe et
+    les infobulles portent les autres. Une colonne vide (None) n'est pas
+    dessinée : « pas de données » ne doit pas se lire comme « zéro ».
+    """
+
+    LEFT, RIGHT, TOP, AXIS = 34.0, 6.0, 20.0, 24.0
+    BAR_MAX = 24.0
+
+    def __init__(self, empty_text: str, parent=None):
+        super().__init__(parent)
+        self.setMinimumHeight(180)
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self._empty_text = empty_text
+        self._points: list[dict] = []
+        self._ticks: list[tuple[float, str]] = []
+        self._ymax = 1.0
+        self._highlight: int | None = None
+        self._hover: int | None = None
+
+    def set_data(self, points: list[dict], ticks: list[tuple[float, str]],
+                 highlight: int | None = None, description: str = "") -> None:
+        """points : [{"label", "value" (ou None), "tip", "text" (étiquette directe)}]."""
+        self._points = points
+        self._ticks = ticks
+        self._ymax = max([t for t, _ in ticks] + [p["value"] or 0 for p in points] + [1e-9])
+        self._highlight = highlight
+        self._hover = None
+        self.setAccessibleDescription(description)
+        self.update()
+
+    # ---------------------------------------------------------------- géométrie
+    def _plot(self) -> QtCore.QRectF:
+        return QtCore.QRectF(self.LEFT, self.TOP, self.width() - self.LEFT - self.RIGHT,
+                             self.height() - self.TOP - self.AXIS)
+
+    def _slot(self) -> float:
+        return self._plot().width() / max(1, len(self._points))
+
+    def _bar(self, i: int) -> QtCore.QRectF | None:
+        value = self._points[i]["value"]
+        if not value:
+            return None
+        plot, slot = self._plot(), self._slot()
+        w = max(2.0, min(self.BAR_MAX, slot * 0.62))
+        h = max(2.0, plot.height() * value / self._ymax)
+        x = plot.left() + slot * i + (slot - w) / 2
+        return QtCore.QRectF(x, plot.bottom() - h, w, h)
+
+    def _index_at(self, x: float) -> int | None:
+        plot = self._plot()
+        if not self._points or not (plot.left() <= x <= plot.right()):
+            return None
+        return min(len(self._points) - 1, int((x - plot.left()) / self._slot()))
+
+    # ---------------------------------------------------------------- survol
+    def _show_tip(self, i: int | None, global_pos: QtCore.QPoint | None = None) -> None:
+        self._hover = i
+        self.update()
+        if i is None:
+            QtWidgets.QToolTip.hideText()
+            return
+        if global_pos is None:
+            plot, slot = self._plot(), self._slot()
+            global_pos = self.mapToGlobal(QtCore.QPoint(int(plot.left() + slot * (i + 0.5)),
+                                                        int(plot.top())))
+        QtWidgets.QToolTip.showText(global_pos, self._points[i]["tip"], self)
+
+    def mouseMoveEvent(self, e) -> None:
+        i = self._index_at(e.position().x())
+        if i != self._hover:
+            self._show_tip(i, e.globalPosition().toPoint())
+
+    def leaveEvent(self, _e) -> None:
+        self._show_tip(None)
+
+    def focusOutEvent(self, e) -> None:
+        self._show_tip(None)
+        super().focusOutEvent(e)
+
+    def keyPressEvent(self, e) -> None:
+        if not self._points or e.key() not in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Home, Qt.Key_End):
+            return super().keyPressEvent(e)
+        last = len(self._points) - 1
+        current = self._hover if self._hover is not None else last
+        target = {Qt.Key_Left: current - 1, Qt.Key_Right: current + 1,
+                  Qt.Key_Home: 0, Qt.Key_End: last}[e.key()]
+        self._show_tip(max(0, min(last, target)))
+
+    # ---------------------------------------------------------------- dessin
+    def paintEvent(self, _e) -> None:
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        plot = self._plot()
+        font = QtGui.QFont(self.font())
+        font.setPixelSize(10)
+        p.setFont(font)
+        fm = QtGui.QFontMetrics(font)
+
+        for value, text in self._ticks:  # grille : traits fins et discrets
+            y = plot.bottom() - plot.height() * value / self._ymax
+            p.setPen(QtGui.QPen(qcolor(BORDER_STRONG if value == 0 else BORDER), 1))
+            p.drawLine(QtCore.QPointF(plot.left(), y), QtCore.QPointF(plot.right(), y))
+            p.setPen(qcolor(FAINT))
+            p.drawText(QtCore.QRectF(0, y - 7, self.LEFT - 8, 14),
+                       Qt.AlignRight | Qt.AlignVCenter, text)
+
+        if not any(pt["value"] for pt in self._points):
+            p.setPen(qcolor(FAINT))
+            font.setPixelSize(12)
+            p.setFont(font)
+            p.drawText(plot, Qt.AlignCenter | Qt.TextWordWrap, self._empty_text)
+            p.end()
+            return
+
+        slot = self._slot()
+        if self._hover is not None:  # bande de survol, derrière la colonne
+            band = QtCore.QRectF(plot.left() + slot * self._hover + 1, plot.top() - 6,
+                                 slot - 2, plot.height() + 6)
+            p.setPen(Qt.NoPen)
+            p.setBrush(qcolor(CARD_2))
+            p.drawRoundedRect(band, 4, 4)
+
+        p.setPen(Qt.NoPen)
+        p.setBrush(qcolor(ACCENT))
+        for i in range(len(self._points)):
+            bar = self._bar(i)
+            if bar is None:
+                continue
+            r = min(4.0, bar.width() / 2, bar.height())
+            path = QtGui.QPainterPath()  # bout arrondi, base carrée posée sur l'axe
+            path.moveTo(bar.left(), bar.bottom())
+            path.lineTo(bar.left(), bar.top() + r)
+            path.quadTo(bar.left(), bar.top(), bar.left() + r, bar.top())
+            path.lineTo(bar.right() - r, bar.top())
+            path.quadTo(bar.right(), bar.top(), bar.right(), bar.top() + r)
+            path.lineTo(bar.right(), bar.bottom())
+            path.closeSubpath()
+            p.drawPath(path)
+
+        # Étiquettes de l'axe horizontal : espacées pour ne jamais se chevaucher,
+        # la dernière (la plus récente) toujours affichée.
+        widest = max(fm.horizontalAdvance(pt["label"]) for pt in self._points) + 10
+        step = max(1, math.ceil(widest / slot))
+        last = len(self._points) - 1
+        p.setPen(qcolor(MUTED))
+        for i, pt in enumerate(self._points):
+            if (last - i) % step:
+                continue
+            cx = plot.left() + slot * (i + 0.5)
+            p.drawText(QtCore.QRectF(cx - widest / 2, plot.bottom() + 4, widest, 16),
+                       Qt.AlignHCenter | Qt.AlignTop, pt["label"])
+
+        # Étiquette directe : une seule valeur, au-dessus de sa colonne.
+        if self._highlight is not None and (bar := self._bar(self._highlight)) is not None:
+            text = self._points[self._highlight].get("text", "")
+            f = QtGui.QFont(font)
+            f.setPixelSize(11)
+            f.setBold(True)
+            p.setFont(f)
+            p.setPen(qcolor(TEXT))
+            tw = QtGui.QFontMetrics(f).horizontalAdvance(text) + 8
+            x = min(max(bar.center().x() - tw / 2, plot.left()), plot.right() - tw)
+            # Au-dessus de toutes les colonnes que l'étiquette survole : jamais de chevauchement.
+            y = bar.top() - 18
+            for j in range(len(self._points)):
+                other = self._bar(j)
+                if other is not None and other.right() > x and other.left() < x + tw:
+                    y = min(y, other.top() - 18)
+            box = QtCore.QRectF(x, max(0.0, y), tw, 16)
+            p.setPen(Qt.NoPen)
+            p.setBrush(qcolor(CARD))
+            p.drawRoundedRect(box, 4, 4)
+            p.setPen(qcolor(TEXT))
+            p.drawText(box, Qt.AlignCenter, text)
+        p.end()
+
+
+class Segmented(QtWidgets.QFrame):
+    """Sélecteur à segments (choix exclusif), utilisable au clavier."""
+
+    changed = QtCore.Signal(object)
+
+    def __init__(self, options: list[tuple[object, str]], current, name: str = "",
+                 parent=None):
+        super().__init__(parent)
+        self.setObjectName("segmented")
+        self.setAccessibleName(name)
+        lay = QtWidgets.QHBoxLayout(self)
+        lay.setContentsMargins(3, 3, 3, 3)
+        lay.setSpacing(2)
+        self._group = QtWidgets.QButtonGroup(self)
+        self._buttons: dict = {}
+        for value, text in options:
+            btn = QtWidgets.QPushButton(text)
+            btn.setObjectName("segment")
+            btn.setCheckable(True)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setAccessibleName(f"{name} : {text}" if name else text)
+            btn.setChecked(value == current)
+            btn.clicked.connect(lambda _=False, v=value: self.changed.emit(v))
+            self._group.addButton(btn)
+            lay.addWidget(btn)
+            self._buttons[value] = btn
+
+    def value(self):
+        for value, btn in self._buttons.items():
+            if btn.isChecked():
+                return value
+        return None
+
+    def set_value(self, value) -> None:
+        if value in self._buttons:
+            self._buttons[value].setChecked(True)
 
 
 class VideoView(QtWidgets.QWidget):

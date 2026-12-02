@@ -255,6 +255,8 @@ QMainWindow, QDialog, QWidget#page {{ background: {k[BG]}; }}
 QWidget#sidebar {{ background: {k[SIDEBAR]}; border-right: 1px solid {k[BORDER]}; }}
 QFrame#card {{ background: {k[CARD]}; border: 1px solid {k[BORDER]}; border-radius: 16px; }}
 QFrame#hero {{ background: {k[CARD]}; border: 1px solid {k[BORDER]}; border-radius: 20px; }}
+QFrame#banner[tone="warn"] {{ background: {rgba(WARN, 0.10)}; border: 1px solid {rgba(WARN, 0.40)};
+                 border-radius: 14px; }}
 QFrame#banner {{ background: {rgba(ACCENT, 0.10)}; border: 1px solid {rgba(ACCENT, 0.35)};
                  border-radius: 14px; }}
 QFrame#sep {{ background: {k[BORDER]}; max-height: 1px; min-height: 1px; border: none; }}
@@ -303,6 +305,16 @@ QPushButton#nav {{
 }}
 QPushButton#nav:hover {{ background: {k[HOVER]}; color: {k[TEXT]}; }}
 QPushButton#nav:checked {{ background: {rgba(ACCENT, 0.14)}; color: {k[TEXT]}; }}
+QFrame#segmented {{ background: {k[CARD_2]}; border: 1px solid {k[BORDER]}; border-radius: 10px; }}
+QPushButton#segment {{
+    background: transparent; border: 1px solid transparent; border-radius: 7px;
+    padding: 5px 12px; color: {k[MUTED]}; font-weight: 600;
+}}
+QPushButton#segment:hover {{ color: {k[TEXT]}; background: transparent; }}
+QPushButton#segment:checked {{
+    background: {k[CARD]}; color: {k[TEXT]}; border-color: {k[BORDER_STRONG]};
+}}
+QPushButton#segment:focus {{ border-color: {k[ACCENT]}; }}
 
 QComboBox {{
     background: {k[CARD_2]}; border: 1px solid {k[BORDER]}; border-radius: 10px;

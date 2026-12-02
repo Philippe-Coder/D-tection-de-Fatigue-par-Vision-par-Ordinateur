@@ -122,6 +122,12 @@ function render(status) {
   tip.appendMarkdown(`| Bâillements (5 min) | ${status.yawns} |\n`);
   tip.appendMarkdown(`| Session | ${Math.floor(status.session_s / 60)} min |\n`);
   if (status.reason) tip.appendMarkdown(`\n${status.reason}`);
+  if (status.quality_message) {
+    // Texte venu de l'application locale : affiché tel quel, sans interprétation Markdown.
+    tip.appendMarkdown('\n\n$(warning) ');
+    tip.appendText(status.quality_message);
+  }
+  tip.supportThemeIcons = true;
   item.tooltip = tip;
 }
 

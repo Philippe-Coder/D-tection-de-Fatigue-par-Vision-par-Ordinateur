@@ -136,6 +136,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self._resume_timer = QtCore.QTimer(self, singleShot=True)
         self._resume_timer.timeout.connect(self.start)
+        self._quality_notified: set[str] = set()   # une notification par problème et par session
 
         self.server = StatusServer(self.status, port, on_command=self.remote_command.emit)
         if not self.server.start():
@@ -407,6 +408,8 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         self.engine.camera = self.settings.camera
         self.details.reset()
+        self.home.reset_quality()
+        self._quality_notified.clear()
         self._video_placeholder = False
         self.home.set_starting("Préparation de la caméra et du modèle de visage.")
         if self.settings.show_video:
@@ -469,6 +472,7 @@ class MainWindow(QtWidgets.QMainWindow):
             style(self.side_state, "color: {fg};", fg=MUTED)
             self.side_detail.setText(PROFILES[self.settings.profile].label)
             self.tray.setToolTip(f"{APP_NAME} — à l'arrêt")
+        self.home.set_quality(None)
         self._set_running_ui(False)
         self._set_tray(None)
         self._refresh_mini_idle()
@@ -537,6 +541,13 @@ class MainWindow(QtWidgets.QMainWindow):
             self.home.video.set_border(color)
         self.home.show_snapshot(snap, view)
         self.details.show_snapshot(snap)
+        issue = self.engine.quality.issue
+        self.home.set_quality(issue)
+        if issue and issue.code not in self._quality_notified:
+            self._quality_notified.add(issue.code)
+            if not self.isVisible() or self.isMinimized():
+                self.tray.showMessage(f"{APP_NAME} — {issue.title}", issue.advice,
+                                      QtWidgets.QSystemTrayIcon.Information, 8000)
 
         now = time.monotonic()
         if now - self._last_plot >= 0.2:
@@ -550,8 +561,9 @@ class MainWindow(QtWidgets.QMainWindow):
         style(self.side_state, "color: {fg};", fg=color)
         mode = "CNN + MediaPipe" if self.engine.cnn_active else "MediaPipe"
         self.side_detail.setText(f"{self.engine.fps:.0f} images/s · {mode}")
+        image = issue.title.lower() if issue else "image correcte"
         self.details.footer.setText(
-            f"{self.engine.fps:.0f} images/s · {mode} · {self._profile_label()}")
+            f"{self.engine.fps:.0f} images/s · {mode} · {image} · {self._profile_label()}")
         if self.mini.isVisible():
             self.mini.show_state(view["pill"], view["sentence"], color, view["score"])
 
