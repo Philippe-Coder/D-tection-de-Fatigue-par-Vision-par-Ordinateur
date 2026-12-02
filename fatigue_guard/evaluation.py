@@ -50,11 +50,15 @@ STEPS = [
          SLEEP_ALERTS + ("head_down",), True),
     Step("baillement", "Bâillement", "BÂILLEZ longuement, bouche grande ouverte", ("yawn_counted",)),
     Step("tete_tournee", "Tête tournée", "Tournez la tête vers la GAUCHE (regard hors écran)", ("look_away",)),
+    Step("hochement", "Hochement", "Yeux FERMÉS, laissez TOMBER la tête en avant puis REDRESSEZ-la "
+         "d'un coup (2 ou 3 fois)", ("nodding",), True),
+    Step("telephone", "Téléphone", "Tenez votre TÉLÉPHONE devant vous, comme pour lire un message",
+         ("phone", "phone_seen")),
 ]
 
 FIELDS = ["t", "step", "phase", "face", "eye_mediapipe", "eye_cnn", "eye_fused", "ear", "ear3d",
           "mouth", "pitch_raw", "yaw_raw", "roll_raw", "pitch", "yaw", "roll", "gaze_h",
-          "distance_cm", "eyes_closed_s", "perclos", "state", "vigilance", "alerts"]
+          "distance_cm", "eyes_closed_s", "perclos", "state", "vigilance", "alerts", "phone"]
 
 
 def _median(rows: list[dict], key: str):
@@ -117,8 +121,10 @@ def run(profile: str = "etude", camera: int = 0, use_cnn: bool = True) -> int:
                "phase": current["phase"], "face": int(face is not None),
                "pitch": snap.pitch, "yaw": snap.yaw, "roll": snap.roll,
                "eyes_closed_s": snap.eyes_closed_s, "perclos": snap.perclos,
-               "state": snap.state, "vigilance": snap.vigilance,
-               "alerts": "|".join(a.kind for a in snap.alerts)}
+               "state": snap.state, "vigilance": snap.vigilance, "phone": int(snap.phone),
+               # « phone_seen » : téléphone reconnu, même avant la durée d'alerte du profil.
+               "alerts": "|".join([a.kind for a in snap.alerts]
+                                  + (["phone_seen"] if snap.phone else []))}
         for key in ("eye_mediapipe", "eye_cnn", "eye_fused", "ear", "ear3d", "mouth",
                     "pitch_raw", "yaw_raw", "roll_raw", "gaze_h", "distance_cm"):
             row[key] = s.get(key)
@@ -260,8 +266,9 @@ def replay_rows(path: Path, profile: str = "etude", fusion=None) -> list[dict]:
                     pitch=_num(row["pitch_raw"]) or 0.0, yaw=_num(row["yaw_raw"]) or 0.0,
                     roll=_num(row["roll_raw"]) or 0.0, gaze_h=_num(row["gaze_h"]) or 0.0,
                     distance_cm=_num(row["distance_cm"]) or 0.0)
-            snap = analyzer.update(float(row["t"]), metrics, 1 if metrics else 0)
-            kinds = [a.kind for a in snap.alerts]
+            phone = None if row.get("phone") in (None, "") else row["phone"] == "1"
+            snap = analyzer.update(float(row["t"]), metrics, 1 if metrics else 0, phone)
+            kinds = [a.kind for a in snap.alerts] + (["phone_seen"] if phone else [])
             if row["phase"] == "hold" and analyzer.total_yawns > yawns:
                 yawns = analyzer.total_yawns
                 kinds.append("yawn_counted")

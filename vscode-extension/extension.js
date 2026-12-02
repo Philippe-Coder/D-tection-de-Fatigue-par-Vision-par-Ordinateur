@@ -120,6 +120,7 @@ function render(status) {
   tip.appendMarkdown(`| Yeux fermés (1 min) | ${Math.round(status.perclos * 100)} % |\n`);
   tip.appendMarkdown(`| Clignements | ${Math.round(status.blink_rate)} / min |\n`);
   tip.appendMarkdown(`| Bâillements (5 min) | ${status.yawns} |\n`);
+  if (status.nods) tip.appendMarkdown(`| Hochements de tête (5 min) | ${status.nods} |\n`);
   tip.appendMarkdown(`| Session | ${Math.floor(status.session_s / 60)} min |\n`);
   if (status.reason) tip.appendMarkdown(`\n${status.reason}`);
   if (status.quality_message) {

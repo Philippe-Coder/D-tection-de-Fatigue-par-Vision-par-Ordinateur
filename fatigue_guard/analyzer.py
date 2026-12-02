@@ -36,7 +36,7 @@ CALIB_SPREAD_DEG = 8.0   # dispersion tolérée de la tête pendant la calibrati
 WINDOW_S = 60.0          # fenêtre PERCLOS / clignements
 PERCLOS_MIN_WINDOW_S = 20.0
 ATTENTION_WINDOW_S = 30.0
-EVENT_WINDOW_S = 300.0   # bâillements, hochements
+EVENT_WINDOW_S = 300.0   # bâillements, hochements (fenêtre du score de fatigue)
 BLINK_MIN_S = 0.04
 BLINK_MAX_S = 0.6
 YAWN_S = 1.5
@@ -70,7 +70,89 @@ LOST_ALARM_MAX_S = 15.0  # durée max de l'alarme « visage perdu »
 POSTURE_LABELS = {"back": "Tête en arrière", "tilt": "Tête penchée sur le côté",
                   "down": "Tête baissée"}
 
+# Hochements (« piquer du nez ») : la tête tombe vers l'avant, yeux fermés, puis
+# se redresse d'un coup. Un coup d'œil au clavier descend aussi, mais les yeux
+# restent ouverts ; lire ou regarder son téléphone laisse la tête en bas.
+NOD_START_DEG = 4.0      # début de la chute, au-dessus du niveau de repos
+NOD_DROP_DEG = 12.0      # amplitude minimale de la chute
+NOD_DROP_MAX_S = 1.5     # la chute est rapide
+NOD_RECOVER_MAX_S = 1.2  # et le redressement aussi
+NOD_RECOVER_FRAC = 0.5   # la tête remonte au moins de la moitié de la chute
+NOD_EYES_CLOSED = 0.6    # part des images « yeux fermés » pendant la chute
+NOD_REST_S = 2.0         # fenêtre du niveau de repos
+NOD_REST_BACK_DEG = 8.0  # au repos, la tête ne doit pas être basculée en arrière
+NOD_REPEAT_S = 120.0     # deux hochements en 2 min : alarme
+PHONE_GRACE_S = 1.2      # le téléphone n'est cherché que ~3 fois par seconde
+
 COOLDOWN = {"alarm": 2.5, "warn": 20.0, "info": 120.0}
+
+
+class NodDetector:
+    """Repère un hochement de somnolence dans la suite des angles de la tête.
+
+    `update()` reçoit l'inclinaison (degrés, positive vers le bas, relative à
+    la calibration) et l'état des yeux ; il renvoie True à l'image où un
+    hochement complet (chute + redressement) vient d'être reconnu.
+    """
+
+    def __init__(self):
+        self._hist: deque[tuple[float, float]] = deque()   # (t, pitch) au repos
+        self._phase = "idle"       # idle -> drop -> (hochement | settle)
+        self._rest = 0.0
+        self._start = 0.0
+        self._peak = 0.0
+        self._t_peak = 0.0
+        self._frames = 0
+        self._closed = 0
+
+    def _rest_level(self, t: float, pitch: float) -> float:
+        while self._hist and t - self._hist[0][0] > NOD_REST_S:
+            self._hist.popleft()
+        if not self._hist:
+            return pitch
+        return statistics.median(p for _, p in self._hist)
+
+    def update(self, t: float, pitch: float, eyes_closed: bool, roll: float = 0.0) -> bool:
+        if self._phase == "idle":
+            if pitch < -NOD_REST_BACK_DEG or abs(roll) > HEAD_TILT_DEG:
+                # Tête en arrière ou sur l'épaule : l'angle mesuré y saute de
+                # ±10° d'une image à l'autre. On ne part que d'une tête droite.
+                self._hist.clear()
+                return False
+            rest = self._rest_level(t, pitch)
+            if pitch - rest > NOD_START_DEG and len(self._hist) >= 5:
+                self._phase, self._rest, self._start = "drop", rest, t
+                self._peak, self._t_peak = pitch, t
+                self._frames, self._closed = 1, int(eyes_closed)
+            else:
+                self._hist.append((t, pitch))
+            return False
+
+        if self._phase == "drop":
+            self._frames += 1
+            self._closed += int(eyes_closed)
+            if pitch > self._peak:
+                self._peak, self._t_peak = pitch, t
+            amplitude = self._peak - self._rest
+            recovered = pitch <= self._peak - NOD_RECOVER_FRAC * amplitude
+            too_slow = (t - self._t_peak > NOD_RECOVER_MAX_S
+                        or self._t_peak - self._start > NOD_DROP_MAX_S)
+            if not (recovered or too_slow):
+                return False
+            self._phase = "settle"
+            # Tête restée en bas (lecture, téléphone), petit mouvement, ou yeux
+            # ouverts (coup d'œil volontaire) : ce n'est pas un hochement.
+            return (recovered and not too_slow and amplitude >= NOD_DROP_DEG
+                    and self._closed / self._frames >= NOD_EYES_CLOSED)
+
+        # settle : on attend le retour au repos (ou une nouvelle position stable).
+        if pitch - self._rest <= NOD_START_DEG or t - self._start > 4.0:
+            self._phase = "idle"
+            self._hist.clear()
+        return False
+
+    def reset(self) -> None:
+        self.__init__()
 
 
 @dataclass
@@ -96,6 +178,8 @@ class Snapshot:
     blink_rate: float = 0.0
     blink_ms: float = 0.0
     yawns: int = 0
+    nods: int = 0              # hochements de somnolence sur 5 min
+    phone: bool = False        # téléphone visible en ce moment
     eye_open: float = 1.0
     mouth_open: float = 0.0
     pitch: float = 0.0
@@ -174,7 +258,8 @@ class FatigueAnalyzer:
         self._yawn = _Sustained(0.3)
         self._yawn_counted = False
         self._head_down = _Sustained(0.4)
-        self._nod_counted = False
+        self._nod = NodDetector()
+        self._phone = _Sustained(PHONE_GRACE_S)
         self._away = _Sustained(0.4)
         self._absent = _Sustained(0.0)
         self._multi = _Sustained(0.5)
@@ -247,7 +332,9 @@ class FatigueAnalyzer:
             dq.popleft()
 
     # ----------------------------------------------------------------- update
-    def update(self, t: float, m: FaceMetrics | None, n_faces: int = 0) -> Snapshot:
+    def update(self, t: float, m: FaceMetrics | None, n_faces: int = 0,
+               phone: bool | None = None) -> Snapshot:
+        """`phone` : téléphone visible (None = non recherché sur cette image)."""
         if self.t0 is None:
             self.t0 = t
         dt = 0.0 if self.last_t is None else min(MAX_DT, max(0.0, t - self.last_t))
@@ -257,7 +344,7 @@ class FatigueAnalyzer:
         present = m is not None
 
         snap = Snapshot(t=t, profile=p.key, face_present=present, n_faces=n_faces,
-                        session_s=t - self.t0)
+                        session_s=t - self.t0, phone=bool(phone))
 
         # ---------------------------------------------------------- absence
         absent_for = self._absent.update(t, not present)
@@ -398,13 +485,33 @@ class FatigueAnalyzer:
                 if head_down_for >= p.head_down_s:
                     distracted = True
                     reason = "Tête baissée"
-                    if not self._nod_counted:
-                        self._nod_counted = True
-                        self._nods.append(t)
                     self._alert(alerts, t, "head_down", p.head_down_level,
                                 "Tête baissée — redressez-vous et regardez devant vous.")
-                elif head_down_for == 0.0:
-                    self._nod_counted = False
+
+            # --- Hochement : la tête pique du nez, yeux fermés, puis se redresse.
+            if self._nod.update(t, pitch, self._eye_is_closed, roll):
+                self._nods.append(t)
+                self._last_risk_t = t
+                repeated = sum(1 for x in self._nods if t - x <= NOD_REPEAT_S) >= 2
+                if repeated or p.nod_level == "alarm":
+                    self._long_closures.append(t)   # équivaut à un micro-sommeil
+                    critical = critical or "Tête qui pique du nez"
+                    self._alert(alerts, t, "nodding", "alarm",
+                                "Votre tête pique du nez — vous vous endormez, réveillez-vous !")
+                else:
+                    self._alert(alerts, t, "nodding", p.nod_level,
+                                "Votre tête a piqué du nez : premier signe d'endormissement.")
+
+            # --- Téléphone visible dans l'image (détecteur d'objets, voir objects.py).
+            if p.phone_s > 0 and phone is not None:
+                phone_for = self._phone.update(t, phone)
+                if phone_for >= p.phone_s:
+                    distracted = True
+                    reason = "Téléphone en main"
+                    self._alert(alerts, t, "phone", p.phone_level,
+                                "Téléphone en main — posez-le et revenez à votre tâche."
+                                if p.key != "conduite" else
+                                "Téléphone au volant — posez-le immédiatement !")
 
             # --- Postures de sommeil : tête en arrière, sur l'épaule, baissée.
             # Actives dans tous les profils : ce sont des signes d'endormissement,
@@ -504,6 +611,7 @@ class FatigueAnalyzer:
         snap.blink_rate = blink_rate
         snap.blink_ms = blink_dur * 1000.0
         snap.yawns = len(self._yawns)
+        snap.nods = len(self._nods)
 
         # ---------------------------------------------------- score fatigue
         if self.calibrated:
@@ -511,7 +619,7 @@ class FatigueAnalyzer:
                 0.40 * _clip01((perclos - 0.06) / 0.24)
                 + 0.20 * _clip01(len(self._yawns) / 4.0)
                 + 0.15 * _clip01((blink_dur - 0.18) / 0.25)
-                + 0.10 * _clip01(len(self._nods) / 3.0)
+                + 0.20 * _clip01(len(self._nods) / 2.0)
                 + 0.30 * _clip01(len(self._long_closures) / 2.0)
             )
             target = 100.0 * _clip01(raw)

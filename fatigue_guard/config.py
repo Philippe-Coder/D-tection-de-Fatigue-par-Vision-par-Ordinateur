@@ -46,6 +46,9 @@ class Profile:
     absent_s: float = 10.0         # visage absent
     absent_level: str = "info"
     multi_face: bool = False       # alerte si plusieurs visages
+    phone_s: float = 20.0          # téléphone visible en continu -> alerte (0 = désactivé)
+    phone_level: str = "info"
+    nod_level: str = "warn"        # tête qui pique du nez (un hochement isolé)
     break_min: float = 45.0        # rappel de pause (0 = désactivé)
     eye_strain: bool = True        # conseils fatigue visuelle
     yaw_deg: float = 28.0          # tolérance de rotation de la tête
@@ -74,6 +77,9 @@ PROFILES: dict[str, Profile] = {
             posture_s=1.5,
             absent_s=3.0,
             absent_level="warn",
+            phone_s=1.5,
+            phone_level="alarm",
+            nod_level="alarm",      # au volant, un seul piqué du nez est un micro-sommeil
             break_min=120.0,
             eye_strain=False,
             yaw_deg=32.0,
@@ -88,6 +94,7 @@ PROFILES: dict[str, Profile] = {
             look_away_s=0.0,
             head_down_s=0.0,
             absent_s=0.0,
+            phone_s=0.0,
             break_min=20.0,
         ),
         Profile(
@@ -100,6 +107,8 @@ PROFILES: dict[str, Profile] = {
             head_down_s=6.0,
             absent_s=8.0,
             absent_level="warn",
+            phone_s=8.0,
+            phone_level="warn",
             break_min=30.0,
         ),
         Profile(
@@ -113,6 +122,8 @@ PROFILES: dict[str, Profile] = {
             absent_s=4.0,
             absent_level="alarm",
             multi_face=True,
+            phone_s=2.0,
+            phone_level="alarm",
             break_min=0.0,
             eye_strain=False,
             yaw_deg=24.0,

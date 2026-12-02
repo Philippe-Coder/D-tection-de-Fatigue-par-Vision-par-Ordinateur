@@ -419,9 +419,13 @@ class DetailsPage(Page):
         self.t_blinks.set(f"{snap.blink_rate:.0f}" if snap.blink_rate else "—")
         self.t_blink_ms.set(f"{snap.blink_ms:.0f} ms" if snap.blink_ms else "—",
                             WARN if snap.blink_ms > 400 else TEXT)
-        self.t_yawns.set(str(snap.yawns), WARN if snap.yawns >= 3 else TEXT)
+        nods = (f"sur 5 min · {snap.nods} hochement{'s' if snap.nods > 1 else ''} de tête"
+                if snap.nods else "sur 5 min")
+        self.t_yawns.set(str(snap.yawns), WARN if snap.yawns >= 3 or snap.nods else TEXT, nods)
         if snap.face_present:
             head, normal = head_label(snap)
+            if snap.phone:
+                head, normal = "Téléphone", False
             self.t_head.set(head, TEXT if normal else WARN,
                             f"lacet {snap.yaw:+.0f}° · tangage {snap.pitch:+.0f}° · "
                             f"roulis {snap.roll:+.0f}°")
@@ -670,6 +674,11 @@ class SettingsPage(Page):
         self.start_on_launch = self._toggle(
             sec, "start_on_launch", "Démarrer la surveillance à l'ouverture",
             "Lance la caméra dès que l'application s'ouvre.")
+        sec.body.addWidget(Separator())
+        self.detect_phone = self._toggle(
+            sec, "detect_phone", "Détecter le téléphone",
+            "Signale un téléphone tenu devant la caméra (conduite, étude, examen). "
+            "Sans effet en confort visuel.")
 
         # ---- alertes
         sec = self._section(col, "Alertes", "ringer")
@@ -793,6 +802,7 @@ class SettingsPage(Page):
             self.profile_desc.setText(PROFILES[s.profile].description)
             self.camera.setCurrentIndex(max(0, self.camera.findData(s.camera)))
             self.start_on_launch.setChecked(s.start_on_launch)
+            self.detect_phone.setChecked(s.detect_phone)
             self.sound.setChecked(s.sound)
             self.volume.setCurrentIndex(max(0, self.volume.findData(s.volume)))
             self.fullscreen.setChecked(s.fullscreen_alarm)

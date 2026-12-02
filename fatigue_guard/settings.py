@@ -33,6 +33,7 @@ class Settings:
     mini_window: bool = False          # mini-fenêtre flottante, toujours visible
     mini_pos: list[int] | None = None  # position de la mini-fenêtre (x, y)
     start_on_launch: bool = False      # démarrer la surveillance dès l'ouverture
+    detect_phone: bool = True          # repérer un téléphone en main (selon le profil)
     pause_min: int = 15                # durée du bouton « Pause »
     theme: str = "systeme"             # systeme | sombre | clair
     onboarded: bool = False            # assistant de premier lancement terminé

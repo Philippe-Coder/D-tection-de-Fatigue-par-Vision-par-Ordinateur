@@ -5,6 +5,7 @@ import sys
 import threading
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
 
 import cv2
@@ -37,6 +38,56 @@ def open_camera(index: int) -> cv2.VideoCapture | None:
     return None
 
 
+class _PhoneWatcher:
+    """Cherche un téléphone quelques fois par seconde, dans un fil à part.
+
+    La détection d'objets (~35 ms) ne doit pas retarder l'analyse des yeux,
+    qui suit chaque image. Le dernier résultat connu est réutilisé entre deux
+    recherches. En cas d'échec (modèle introuvable hors ligne), la recherche
+    est simplement désactivée pour la session.
+    """
+
+    EVERY_S = 0.33
+
+    def __init__(self, progress=None):
+        self._progress = progress
+        self._detector = None
+        self._pool: ThreadPoolExecutor | None = None
+        self._future = None
+        self._next = 0.0
+        self.seen: bool | None = None
+        self.error = ""
+
+    def ready(self) -> bool:
+        if self._detector is None and not self.error:
+            try:
+                from .objects import PhoneDetector
+
+                self._detector = PhoneDetector(progress=self._progress)
+                self._pool = ThreadPoolExecutor(1, thread_name_prefix="phone")
+            except Exception as exc:  # hors ligne, modèle corrompu…
+                self.error = str(exc)
+        return self._detector is not None
+
+    def update(self, now: float, frame_rgb: np.ndarray) -> bool | None:
+        if self._future is not None and self._future.done():
+            try:
+                self.seen = bool(self._future.result())
+            except Exception:
+                self.seen = None
+            self._future = None
+        if self._future is None and now >= self._next:
+            self._next = now + self.EVERY_S
+            self._future = self._pool.submit(self._detector.detect, frame_rgb)
+        return self.seen
+
+    def close(self) -> None:
+        if self._pool is not None:
+            self._pool.shutdown(wait=True)
+        if self._detector is not None:
+            self._detector.close()
+
+
 class Engine:
     """Boucle de capture et d'analyse.
 
@@ -47,6 +98,7 @@ class Engine:
 
     def __init__(self, profile: str | Profile = "bureau", camera: int = 0, *,
                  sound_enabled: bool = True, record: bool = True, use_cnn: bool = True,
+                 use_phone: bool = True,
                  on_update: UpdateCallback | None = None,
                  on_error: Callable[[str], None] | None = None,
                  on_status: Callable[[str], None] | None = None):
@@ -56,6 +108,8 @@ class Engine:
         self.volume = "normal"   # faible | normal | fort
         self.record = record
         self.use_cnn = use_cnn
+        self.use_phone = use_phone     # modifiable en cours de route (réglages)
+        self.phone_error = ""
         self.on_update = on_update
         self.on_error = on_error
         self.on_status = on_status
@@ -121,12 +175,17 @@ class Engine:
         detector = None
         recorder = None
         analyzer = None
+        phones = _PhoneWatcher(progress=self._say)
         t_start = time.monotonic()
         try:
             self._say("Chargement du modèle de visage…")
             detector = FaceDetector(max_faces=2, progress=self._say)
             cnn = EyeStateCNN.load() if self.use_cnn else None
             self.cnn_active = cnn is not None
+            if self.use_phone and self.profile.phone_s > 0:
+                self._say("Chargement de la détection du téléphone…")
+                phones.ready()
+                self.phone_error = phones.error
 
             self._say("Ouverture de la caméra…")
             cap = open_camera(self.camera)
@@ -194,7 +253,13 @@ class Engine:
                 else:
                     self.last_signals = {}
 
-                snap = analyzer.update(now, metrics, len(faces))
+                phone = None
+                if self.use_phone and self.profile.phone_s > 0 and phones.ready():
+                    phone = phones.update(now, rgb)
+                else:
+                    phones.seen = None   # pas de résultat périmé si on réactive
+                self.phone_error = phones.error
+                snap = analyzer.update(now, metrics, len(faces), phone)
                 if self.quality.due(now):
                     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
                     self.quality.update(now, gray, face.landmarks if face else None, self.fps)
@@ -216,7 +281,8 @@ class Engine:
                     if recorder:
                         recorder.add_events(snap.alerts)
                     if self.sound_enabled:
-                        worst = max(snap.alerts, key=lambda a: ("info", "warn", "alarm").index(a.level))
+                        worst = max(snap.alerts,
+                                    key=lambda a: ("info", "warn", "alarm").index(a.level))
                         sound.play(worst.level, self.volume)
                 if self.on_update:
                     self.on_update(frame, snap, face)
@@ -225,6 +291,7 @@ class Engine:
                 self.on_error(str(exc))
         finally:
             self.running = False
+            phones.close()
             if recorder and analyzer:
                 recorder.close(analyzer, time.monotonic() - t_start)
             if cap is not None:

@@ -24,28 +24,31 @@ class Face:
         return float((xs.max() - xs.min()) * (ys.max() - ys.min()))
 
 
-def ensure_face_model(progress=None) -> Path:
-    """Modèle de visage : celui livré avec l'application, sinon téléchargé (~3,6 Mo)."""
-    bundled = PROJECT_MODELS / FACE_MODEL_NAME
-    if bundled.exists() and bundled.stat().st_size > 1_000_000:
-        return bundled
-    path = MODEL_DIR / FACE_MODEL_NAME
-    if path.exists() and path.stat().st_size > 1_000_000:
-        return path
+def ensure_model(name: str, url: str, label: str, progress=None) -> Path:
+    """Modèle livré avec l'application, sinon déjà téléchargé, sinon téléchargé maintenant."""
+    for path in (PROJECT_MODELS / name, MODEL_DIR / name):
+        if path.exists() and path.stat().st_size > 1_000_000:
+            return path
+    path = MODEL_DIR / name
     MODEL_DIR.mkdir(parents=True, exist_ok=True)
     if progress:
-        progress("Téléchargement du modèle de visage…")
+        progress(f"Téléchargement du modèle {label}…")
     tmp = path.with_suffix(".part")
     try:
-        urllib.request.urlretrieve(FACE_MODEL_URL, tmp)
+        urllib.request.urlretrieve(url, tmp)
         tmp.replace(path)
     except Exception as exc:  # réseau indisponible, proxy…
         tmp.unlink(missing_ok=True)
         raise RuntimeError(
-            "Impossible de télécharger le modèle de visage. Vérifiez la connexion "
+            f"Impossible de télécharger le modèle {label}. Vérifiez la connexion "
             f"internet, ou placez le fichier manuellement dans {path}.\n({exc})"
         ) from exc
     return path
+
+
+def ensure_face_model(progress=None) -> Path:
+    """Modèle de visage (~3,6 Mo)."""
+    return ensure_model(FACE_MODEL_NAME, FACE_MODEL_URL, "de visage", progress)
 
 
 class FaceDetector:

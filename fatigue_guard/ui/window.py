@@ -26,7 +26,7 @@ from .theme import (ACCENT, DANGER, MUTED, STATE_COLORS, VIOLET, WARN, apply_the
                     make_icon, qcolor, style)
 from .widgets import fmt_duration, label
 
-SLEEP_KINDS = ("microsleep", "sleep_posture", "sleep_lost", "drowsy")
+SLEEP_KINDS = ("microsleep", "sleep_posture", "sleep_lost", "drowsy", "nodding")
 NOTIFY_MIN_LEVEL = {"toutes": 0, "importantes": 1, "alarmes": 2}
 LEVEL_RANK = {"info": 0, "warn": 1, "alarm": 2}
 
@@ -115,6 +115,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         s = self.settings
         self.engine = Engine(s.profile, s.camera, sound_enabled=s.sound and sound_allowed,
+                             use_phone=s.detect_phone,
                              on_update=self._on_engine_update,
                              on_error=self.engine_error.emit,
                              on_status=self.engine_status.emit)
@@ -336,6 +337,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.engine.sound_enabled = value and self._sound_allowed
         elif key == "volume":
             self.engine.volume = value
+        elif key == "detect_phone":
+            self.engine.use_phone = value
         elif key == "show_video":
             self.home.set_video_visible(value)
             self._video_placeholder = False
@@ -747,7 +750,7 @@ def create_app(theme: str = "systeme") -> QtWidgets.QApplication:
 
 def run_gui(profile: str | None = None, camera: int | None = None, sound: bool | None = None,
             port: int = DEFAULT_PORT, autostart: bool = False, minimized: bool = False,
-            use_cnn: bool = True, tray: bool = False) -> int:
+            use_cnn: bool = True, tray: bool = False, use_phone: bool = True) -> int:
     """Lance le tableau de bord.
 
     `profile` et `camera` remplacent les réglages enregistrés quand ils sont
@@ -770,6 +773,8 @@ def run_gui(profile: str | None = None, camera: int | None = None, sound: bool |
         settings.camera = camera
     window = MainWindow(settings, port, sound_allowed=sound is not False)
     window.engine.use_cnn = use_cnn
+    if not use_phone:  # --no-phone : pour cette session seulement
+        window.engine.use_phone = False
     if minimized:
         autostart = True
     elif not tray:

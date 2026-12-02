@@ -19,6 +19,8 @@ def _common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--no-sound", action="store_true", help="désactive les alertes sonores")
     parser.add_argument("--no-cnn", action="store_true",
                         help="n'utilise pas le CNN des yeux, même s'il est entraîné")
+    parser.add_argument("--no-phone", action="store_true",
+                        help="ne cherche pas de téléphone dans l'image")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT,
                         help="port du serveur d'état local pour les extensions")
 
@@ -110,7 +112,9 @@ def cmd_run(args) -> int:
     engine = Engine(args.profile or saved.profile,
                     saved.camera if args.camera is None else args.camera,
                     sound_enabled=saved.sound and not args.no_sound,
-                    use_cnn=not args.no_cnn, on_update=on_update, on_error=errors.append,
+                    use_cnn=not args.no_cnn,
+                    use_phone=saved.detect_phone and not args.no_phone,
+                    on_update=on_update, on_error=errors.append,
                     on_status=lambda m: status.update(msg=m))
     engine.volume = saved.volume
     server = StatusServer(engine.status, args.port)
@@ -307,6 +311,17 @@ def cmd_selftest(args) -> int:
             raise RuntimeError(f"chargement impossible : {path}")
         return str(path)
 
+    def phone_model():
+        from .objects import PhoneDetector, ensure_phone_model
+
+        path = ensure_phone_model()
+        detector = PhoneDetector()
+        try:
+            detector.detect(np.full((480, 640, 3), 128, np.uint8))
+        finally:
+            detector.close()
+        return str(path)
+
     def qt():
         from PySide6 import QtWidgets
         from PySide6 import __version__ as pyside
@@ -319,6 +334,7 @@ def cmd_selftest(args) -> int:
           + (" · version installée" if getattr(sys, "frozen", False) else ""))
     check("Modèle de visage", face_model)
     check("CNN des yeux", eye_cnn)
+    check("Détection du téléphone", phone_model)
     check("Interface", qt)
     print("Tout est en ordre." if not failures else f"{failures} problème(s) détecté(s).")
     return 0 if not failures else 1
@@ -360,6 +376,7 @@ def main(argv: list[str] | None = None) -> int:
             minimized=getattr(args, "minimized", False),
             tray=getattr(args, "tray", False),
             use_cnn=not getattr(args, "no_cnn", False),
+            use_phone=not getattr(args, "no_phone", False),
         )
     if command == "run":
         return cmd_run(args)

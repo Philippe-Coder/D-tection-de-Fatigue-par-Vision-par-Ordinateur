@@ -20,7 +20,9 @@ Fatigue Guard surveille votre visage avec la webcam et vous alerte quand vous vo
 | Yeux | part du temps yeux fermés sur 1 min (PERCLOS) | somnolence qui s'installe |
 | Yeux | fréquence et durée des clignements | fatigue, fatigue visuelle |
 | Bouche | bâillements (ouverture maintenue, pas la parole) | fatigue |
-| Tête | inclinaison vers le bas | tête qui tombe, téléphone |
+| Tête | inclinaison vers le bas | tête qui tombe, lecture prolongée |
+| Tête | hochement : chute rapide vers l'avant, yeux fermés, puis redressement brusque | la tête « pique du nez », premier signe d'endormissement (alarme s'il se répète, ou dès le premier en conduite) |
+| Mains | téléphone tenu devant la caméra (détecteur d'objets) | distraction ; alarme en conduite et en examen |
 | Tête | basculée en arrière, penchée sur l'épaule | posture de sommeil ; alarme si elle est marquée, tenue et immobile |
 | Tête | visage perdu juste après une chute de tête ou des yeux fermés | affaissement hors du champ (alarme, et non « Absent ») |
 | Tête et regard | rotation, regard latéral | distraction |
@@ -33,11 +35,13 @@ Ces signaux sont combinés en un **score de vigilance de 0 à 100** et un état 
 
 | Profil | Clé | Comportement |
 |---|---|---|
-| Travail au bureau | `bureau` | somnolence, rappel de pause toutes les 45 min, tolérant sur les regards hors écran |
-| Conduite | `conduite` | alarme dès 0,8 s d'yeux fermés, 2 s de regard hors de la route, tête qui tombe |
-| Confort visuel | `ecran` | clignements, distance à l'écran, règle 20-20-20 |
-| Étude / concentration | `etude` | signale quand l'attention quitte le support |
-| Examen | `examen` | regard hors écran, absence, présence d'une autre personne |
+| Travail au bureau | `bureau` | somnolence, rappel de pause toutes les 45 min, tolérant sur les regards hors écran ; simple information après 20 s de téléphone |
+| Conduite | `conduite` | alarme dès 0,8 s d'yeux fermés, 2 s de regard hors de la route, tête qui tombe ou pique du nez, 1,5 s de téléphone en main |
+| Confort visuel | `ecran` | clignements, distance à l'écran, règle 20-20-20 (le téléphone n'est pas recherché) |
+| Étude / concentration | `etude` | signale quand l'attention quitte le support, dont le téléphone après 8 s |
+| Examen | `examen` | regard hors écran, absence, présence d'une autre personne, téléphone visible 2 s |
+
+La détection du téléphone se coupe dans **Réglages → Surveillance** (ou avec `--no-phone`). Elle utilise le modèle EfficientDet-Lite0 de MediaPipe, entraîné sur COCO, dont on ne garde que la classe « téléphone portable ». Elle tourne trois fois par seconde dans un fil séparé (environ 35 ms par image sur un processeur), sans ralentir l'analyse des yeux. Comme le visage, l'image est analysée en mémoire puis oubliée.
 
 > **Conduite** : Fatigue Guard est une aide, pas un dispositif de sécurité homologué. Au moindre signe de somnolence, arrêtez-vous.
 >
@@ -75,7 +79,7 @@ pip install -e .
 
 Sous Linux ou macOS : `python3 -m venv .venv && source .venv/bin/activate && pip install -e .`
 
-Au premier lancement, le modèle de visage (environ 4 Mo) est téléchargé une seule fois dans `~/.fatigue_guard/models`.
+Au premier lancement, le modèle de visage et celui du téléphone (environ 4 Mo chacun) sont téléchargés une seule fois dans `~/.fatigue_guard/models`. Hors ligne, la surveillance démarre quand même, sans la détection du téléphone.
 
 Vérifiez que tout fonctionne :
 
@@ -141,7 +145,7 @@ Si l'application tourne déjà, la relancer n'ouvre pas une seconde instance : e
 
 ### Test guidé
 
-`fatigue-guard evaluate` vous fait prendre dix poses (yeux fermés, tête en arrière, tête sur l'épaule, bâillement…), signalées par des bips pour celles où vos yeux sont fermés. Il affiche pour chacune si elle a été détectée, et enregistre les mesures chiffrées (aucune image) dans `~/.fatigue_guard/evaluations/`. Ce fichier sert à régler les seuils sur votre visage, votre caméra et votre éclairage.
+`fatigue-guard evaluate` vous fait prendre une douzaine de poses (yeux fermés, tête en arrière, tête sur l'épaule, bâillement, hochement de tête, téléphone en main…), signalées par des bips pour celles où vos yeux sont fermés. Il affiche pour chacune si elle a été détectée, et enregistre les mesures chiffrées (aucune image) dans `~/.fatigue_guard/evaluations/`. Ce fichier sert à régler les seuils sur votre visage, votre caméra et votre éclairage.
 
 Après un changement de réglage, `fatigue-guard evaluate --replay <fichier.csv>` repasse un enregistrement dans le code actuel, sans caméra, et réaffiche le tableau.
 
@@ -221,6 +225,7 @@ fatigue_guard/
 ├── analyzer.py    analyse temporelle, score de vigilance, alertes
 ├── engine.py      boucle caméra dans un thread dédié
 ├── quality.py     qualité de l'image : éclairage, contre-jour, flou, distance, fluidité
+├── objects.py     détection du téléphone (MediaPipe Object Detector, EfficientDet-Lite0)
 ├── alerts.py      sons d'alerte (volume, boucle d'alarme)
 ├── settings.py    réglages de l'utilisateur (JSON)
 ├── storage.py     historique SQLite, bilans par jour et par heure
@@ -278,7 +283,7 @@ pip install -e ".[dev]"
 pytest
 ```
 
-Les tests simulent des scénarios complets (clignements normaux, micro-sommeil, bâillements, parole, regard détourné, absence…) avec une horloge virtuelle. L'interface est aussi testée hors écran : alarme et acquittement, pause et reprise, réglages enregistrés, mode discret, mini-fenêtre, graphiques de l'historique et bandeau de qualité. La qualité d'image est testée sur des images synthétiques : sombre, contre-jour, floue, visage lointain.
+Les tests simulent des scénarios complets (clignements normaux, micro-sommeil, bâillements, parole, regard détourné, absence, hochements de tête, coup d'œil au clavier, téléphone en main…) avec une horloge virtuelle. L'interface est aussi testée hors écran : alarme et acquittement, pause et reprise, réglages enregistrés, mode discret, mini-fenêtre, graphiques de l'historique et bandeau de qualité. La qualité d'image est testée sur des images synthétiques : sombre, contre-jour, floue, visage lointain.
 
 ## Dépannage
 
