@@ -9,8 +9,8 @@ import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
-from .theme import (ACCENT, BORDER, CARD_2, DANGER, FAINT, MUTED, OK, TEXT, WARN, glyph,
-                    glyph_icon, icon_font)
+from .theme import (ACCENT, BORDER, BORDER_STRONG, CARD_2, DANGER, FAINT, MUTED, OK, ON_ACCENT,
+                    TEXT, VIDEO_BG, WARN, glyph, glyph_icon, icon_font, qcolor, style)
 
 
 def fmt_duration(seconds: float) -> str:
@@ -62,8 +62,9 @@ class IconLabel(QtWidgets.QLabel):
     def set_color(self, color: str) -> None:
         # La feuille de style globale impose sa police à tous les widgets :
         # la police d'icônes doit donc aussi passer par une feuille de style.
-        self.setStyleSheet(f"color: {color}; background: transparent; border: none;"
-                           f" font-family: '{icon_font(1).family()}'; font-size: {self._size}px;")
+        style(self, "color: {fg}; background: transparent; border: none;"
+                    f" font-family: '{icon_font(1).family()}'; font-size: {self._size}px;",
+              fg=color)
 
     def set_glyph(self, name: str) -> None:
         self.setText(glyph(name))
@@ -125,17 +126,17 @@ class StatePill(QtWidgets.QWidget):
         p = QtGui.QPainter(self)
         p.setRenderHint(QtGui.QPainter.Antialiasing)
         r = QtCore.QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        bg = QtGui.QColor(self._color)
+        bg = qcolor(self._color)
         bg.setAlphaF(0.14)
         p.setBrush(bg)
-        border = QtGui.QColor(self._color)
+        border = qcolor(self._color)
         border.setAlphaF(0.45)
         p.setPen(QtGui.QPen(border, 1))
         p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
-        p.setBrush(QtGui.QColor(self._color))
+        p.setBrush(qcolor(self._color))
         p.setPen(Qt.NoPen)
         p.drawEllipse(QtCore.QPointF(15, r.center().y()), 4, 4)
-        p.setPen(QtGui.QColor(self._color))
+        p.setPen(qcolor(self._color))
         p.setFont(self._font())
         p.drawText(r.adjusted(26, 0, -12, 0), Qt.AlignVCenter | Qt.AlignLeft, self._text.upper())
         p.end()
@@ -180,18 +181,18 @@ class Toggle(QtWidgets.QAbstractButton):
         p = QtGui.QPainter(self)
         p.setRenderHint(QtGui.QPainter.Antialiasing)
         r = QtCore.QRectF(1, 1, self.width() - 2, self.height() - 2)
-        off, on = QtGui.QColor(CARD_2), QtGui.QColor(ACCENT)
+        off, on = qcolor(BORDER), qcolor(ACCENT)
         track = QtGui.QColor(
             int(off.red() + (on.red() - off.red()) * self._pos),
             int(off.green() + (on.green() - off.green()) * self._pos),
             int(off.blue() + (on.blue() - off.blue()) * self._pos))
-        p.setBrush(track if self.isEnabled() else QtGui.QColor(CARD_2))
-        border = QtGui.QColor(ACCENT if self.hasFocus() else ("#2E3B52" if self._pos < 0.5 else ACCENT))
+        p.setBrush(track if self.isEnabled() else qcolor(CARD_2))
+        border = qcolor(ACCENT if self.hasFocus() else (BORDER_STRONG if self._pos < 0.5 else ACCENT))
         p.setPen(QtGui.QPen(border, 1))
         p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
         d = r.height() - 8
         x = r.left() + 4 + (r.width() - d - 8) * self._pos
-        p.setBrush(QtGui.QColor("#07101F" if self._pos > 0.5 else MUTED))
+        p.setBrush(qcolor(ON_ACCENT if self._pos > 0.5 else MUTED))
         p.setPen(Qt.NoPen)
         p.drawEllipse(QtCore.QRectF(x, r.top() + 4, d, d))
         p.end()
@@ -238,23 +239,23 @@ class Gauge(QtWidgets.QWidget):
         th = max(6.0, side * self._thickness)
         rect = rect.adjusted(th / 2, th / 2, -th / 2, -th / 2)
 
-        p.setPen(QtGui.QPen(QtGui.QColor(BORDER), th, Qt.SolidLine, Qt.RoundCap))
+        p.setPen(QtGui.QPen(qcolor(BORDER), th, Qt.SolidLine, Qt.RoundCap))
         p.drawArc(rect, 225 * 16, -270 * 16)
         if not self._active:
             if glyph(self._center_icon):
                 p.setFont(icon_font(int(side * 0.2)))
-                p.setPen(QtGui.QColor(FAINT))
+                p.setPen(qcolor(FAINT))
                 p.drawText(rect, Qt.AlignCenter, glyph(self._center_icon))
             p.end()
             return
 
         span = -270 * self._shown / 100.0
         if self._shown > 0.5:
-            glow = QtGui.QColor(self._color)
+            glow = qcolor(self._color)
             glow.setAlphaF(0.18)
             p.setPen(QtGui.QPen(glow, th * 2.0, Qt.SolidLine, Qt.RoundCap))
             p.drawArc(rect, 225 * 16, int(span * 16))
-            p.setPen(QtGui.QPen(QtGui.QColor(self._color), th, Qt.SolidLine, Qt.RoundCap))
+            p.setPen(QtGui.QPen(qcolor(self._color), th, Qt.SolidLine, Qt.RoundCap))
             p.drawArc(rect, 225 * 16, int(span * 16))
 
         font = QtGui.QFont(self.font())
@@ -262,7 +263,7 @@ class Gauge(QtWidgets.QWidget):
         font.setPixelSize(max(14, int(side * 0.27)))
         font.setWeight(QtGui.QFont.Bold)
         p.setFont(font)
-        p.setPen(QtGui.QColor(TEXT))
+        p.setPen(qcolor(TEXT))
         p.drawText(rect.adjusted(0, -side * 0.06, 0, -side * 0.06), Qt.AlignCenter,
                    f"{self._shown:.0f}")
         if self._show_caption:
@@ -270,7 +271,7 @@ class Gauge(QtWidgets.QWidget):
             font.setWeight(QtGui.QFont.DemiBold)
             font.setLetterSpacing(QtGui.QFont.AbsoluteSpacing, 1.2)
             p.setFont(font)
-            p.setPen(QtGui.QColor(MUTED))
+            p.setPen(qcolor(MUTED))
             p.drawText(rect.adjusted(0, side * 0.36, 0, 0), Qt.AlignHCenter | Qt.AlignVCenter,
                        self._caption)
         p.end()
@@ -300,7 +301,7 @@ class StatTile(QtWidgets.QFrame):
 
     def set(self, text: str, color: str = TEXT, hint: str | None = None) -> None:
         self.value.setText(text)
-        self.value.setStyleSheet(f"color: {color};")
+        style(self.value, "color: {fg};", fg=color)
         self.hint.setText(self._default_hint if hint is None else hint)
 
 
@@ -333,14 +334,14 @@ class Sparkline(QtWidgets.QWidget):
         p.setFont(font)
         for frac, text in ((0.0, "100"), (0.5, "50"), (1.0, "0")):
             y = top + (bottom - top) * frac
-            p.setPen(QtGui.QPen(QtGui.QColor(BORDER), 1, Qt.DashLine))
+            p.setPen(QtGui.QPen(qcolor(BORDER), 1, Qt.DashLine))
             p.drawLine(QtCore.QPointF(left, y), QtCore.QPointF(w, y))
-            p.setPen(QtGui.QColor(FAINT))
+            p.setPen(qcolor(FAINT))
             p.drawText(QtCore.QRectF(0, y - 7, left - 6, 14), Qt.AlignRight | Qt.AlignVCenter, text)
 
         empty = all(len(d) < 2 for d in self._data.values())
         if empty:
-            p.setPen(QtGui.QColor(FAINT))
+            p.setPen(qcolor(FAINT))
             font.setPixelSize(12)
             p.setFont(font)
             p.drawText(QtCore.QRectF(left, top, w - left, bottom - top), Qt.AlignCenter,
@@ -362,13 +363,13 @@ class Sparkline(QtWidgets.QWidget):
                 area.lineTo(pts[-1].x(), bottom)
                 area.lineTo(pts[0].x(), bottom)
                 grad = QtGui.QLinearGradient(0, top, 0, bottom)
-                c = QtGui.QColor(color)
-                c.setAlpha(70)
-                grad.setColorAt(0, c)
-                c.setAlpha(0)
-                grad.setColorAt(1, c)
+                fill = qcolor(color)
+                fill.setAlpha(70)
+                grad.setColorAt(0, fill)
+                fill.setAlpha(0)
+                grad.setColorAt(1, fill)
                 p.fillPath(area, grad)
-            p.setPen(QtGui.QPen(QtGui.QColor(color), 2 if i == 0 else 1.4))
+            p.setPen(QtGui.QPen(qcolor(color), 2 if i == 0 else 1.4))
             p.drawPath(path)
         p.end()
 
@@ -416,7 +417,7 @@ class VideoView(QtWidgets.QWidget):
         rect = QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1)
         clip = QtGui.QPainterPath()
         clip.addRoundedRect(rect, 14, 14)
-        p.fillPath(clip, QtGui.QColor("#080B12"))
+        p.fillPath(clip, qcolor(VIDEO_BG))
 
         if self._image is not None:
             p.save()
@@ -431,37 +432,37 @@ class VideoView(QtWidgets.QWidget):
             cy = rect.center().y()
             if glyph(self._icon):
                 p.setFont(icon_font(34))
-                p.setPen(QtGui.QColor(FAINT))
+                p.setPen(qcolor(FAINT))
                 p.drawText(QtCore.QRectF(rect.left(), cy - 62, rect.width(), 46), Qt.AlignCenter,
                            glyph(self._icon))
             font = QtGui.QFont(self.font())
             font.setPixelSize(14)
             font.setBold(True)
             p.setFont(font)
-            p.setPen(QtGui.QColor(MUTED))
+            p.setPen(qcolor(MUTED))
             p.drawText(QtCore.QRectF(rect.left() + 16, cy - 10, rect.width() - 32, 24),
                        Qt.AlignCenter, self._message)
             if self._detail:
                 font.setPixelSize(12)
                 font.setBold(False)
                 p.setFont(font)
-                p.setPen(QtGui.QColor(FAINT))
+                p.setPen(qcolor(FAINT))
                 p.drawText(QtCore.QRectF(rect.left() + 24, cy + 16, rect.width() - 48, 40),
                            Qt.AlignHCenter | Qt.AlignTop | Qt.TextWordWrap, self._detail)
 
         alarm = self.flashing()
         if alarm:
             pulse = 0.5 + 0.5 * math.sin(time.monotonic() * 14)
-            color = QtGui.QColor(DANGER)
+            color = qcolor(DANGER)
             color.setAlphaF(0.18 + 0.22 * pulse)
             p.fillPath(clip, color)
-            p.setPen(QtGui.QColor("#FFFFFF"))
+            p.setPen(qcolor("#FFFFFF"))
             font = QtGui.QFont(self.font())
             font.setPixelSize(26)
             font.setBold(True)
             p.setFont(font)
             p.drawText(rect, Qt.AlignCenter | Qt.TextWordWrap, self._alarm_text)
-        p.setPen(QtGui.QPen(QtGui.QColor(DANGER if alarm else self._border), 3 if alarm else 1.5))
+        p.setPen(QtGui.QPen(qcolor(DANGER if alarm else self._border), 3 if alarm else 1.5))
         p.setBrush(Qt.NoBrush)
         p.drawPath(clip)
         p.end()
@@ -499,7 +500,7 @@ class AlertFeed(QtWidgets.QWidget):
         lay.setContentsMargins(0, 7, 0, 7)
         lay.setSpacing(10)
         dot = label("●")
-        dot.setStyleSheet(f"color: {color}; font-size: 10px; padding-top: 3px;")
+        style(dot, "color: {fg}; font-size: 10px; padding-top: 3px;", fg=color)
         lay.addWidget(dot, 0, Qt.AlignTop)
         text = QtWidgets.QVBoxLayout()
         text.setSpacing(1)

@@ -19,10 +19,11 @@ from ..config import APP_NAME, DEFAULT_PORT, PROFILES
 from ..engine import Engine
 from ..features import FACE_OVAL, LEFT_EYE_LOOP, LIPS_LOOP, RIGHT_EYE_LOOP
 from ..server import StatusServer
+from .onboarding import Onboarding
 from .overlays import AlarmOverlay, BreakDialog, MiniWindow
 from .pages import DetailsPage, HistoryPage, HomePage, SettingsPage
-from .theme import (ACCENT, DANGER, MUTED, QSS, STATE_COLORS, VIOLET, WARN, glyph_icon,
-                    make_icon)
+from .theme import (ACCENT, DANGER, MUTED, STATE_COLORS, VIOLET, WARN, apply_theme, glyph_icon,
+                    make_icon, qcolor, style)
 from .widgets import fmt_duration, label
 
 SLEEP_KINDS = ("microsleep", "sleep_posture", "sleep_lost", "drowsy")
@@ -38,9 +39,9 @@ TITLES = {
 }
 
 
-def _bgr(hex_color: str) -> tuple[int, int, int]:
-    c = QtGui.QColor(hex_color)
-    return c.blue(), c.green(), c.red()
+def _bgr(token: str) -> tuple[int, int, int]:
+    color = qcolor(token)
+    return color.blue(), color.green(), color.red()
 
 
 def describe(snap, profile_label: str) -> dict:
@@ -145,6 +146,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._watch = QtCore.QTimer(self)
         self._watch.timeout.connect(self._watchdog)
         self._watch.start(250)
+        # « Comme Windows » : le thème suit le système, même quand il change en cours de route.
+        QtGui.QGuiApplication.styleHints().colorSchemeChanged.connect(self._system_scheme_changed)
         self._show_idle()
         if s.mini_window:
             self._show_mini()
@@ -230,8 +233,42 @@ class MainWindow(QtWidgets.QMainWindow):
         sp.load(self.settings, startup.current() is not None if startup.supported() else False)
         sp.changed.connect(self._setting_changed)
         sp.autostart_changed.connect(self._set_autostart)
-        sp.test_alarm.connect(lambda: self._raise_alarm(
-            "Ceci est un test : voici ce qui s'affichera si vous vous endormez."))
+        sp.test_alarm.connect(self._test_alarm)
+        sp.wizard_requested.connect(self.run_wizard)
+
+    def _test_alarm(self) -> None:
+        self._raise_alarm("Ceci est un test : voici ce qui s'affichera si vous vous endormez.")
+
+    def _system_scheme_changed(self, *_args) -> None:
+        if self.settings.theme == "systeme":
+            apply_theme("systeme")
+
+    # ============================================================ assistant
+    def run_wizard(self) -> bool:
+        """Assistant de démarrage. Vrai s'il a été mené jusqu'au bout."""
+        wizard = Onboarding(self.settings, autostart_supported=startup.supported(),
+                            autostart_on=self._autostart_on(), camera_busy=self._starting(),
+                            parent=self if self.isVisible() else None)
+        wizard.theme_preview.connect(apply_theme)
+        wizard.test_alarm.connect(self._test_alarm)
+        accepted = wizard.exec() == QtWidgets.QDialog.Accepted
+        values = wizard.values()
+        wizard.deleteLater()
+        if accepted:
+            for key in ("profile", "camera", "theme", "sound", "volume", "fullscreen_alarm",
+                        "mini_window"):
+                self._setting_changed(key, values[key])
+            if values["autostart"] != self._autostart_on():
+                self._set_autostart(values["autostart"])
+        else:
+            apply_theme(self.settings.theme)  # annule l'aperçu
+        # Même passé, l'assistant ne revient pas tout seul : il reste dans les Réglages.
+        self._setting_changed("onboarded", True)
+        self.settings_page.load(self.settings, self._autostart_on())
+        if accepted and values["start_now"] and not self._starting():
+            self.go(0)
+            self.start()
+        return accepted
 
     def go(self, index: int) -> None:
         self.stack.setCurrentIndex(index)
@@ -313,6 +350,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.tray_mini.blockSignals(False)
         elif key == "pause_min":
             self.tray_pause.setText(f"Pause {value} min")
+        elif key == "theme":
+            apply_theme(value)
         if sync:
             self.settings_page.load(self.settings, self._autostart_on())
 
@@ -414,7 +453,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.home.set_paused(at, self._profile_label())
             self.home.video.set_message("En pause", f"Reprise à {at}.", "coffee")
             self.side_state.setText("● En pause")
-            self.side_state.setStyleSheet(f"color: {VIOLET};")
+            style(self.side_state, "color: {fg};", fg=VIOLET)
             self.side_detail.setText(f"Reprise automatique à {at}")
             self.tray.setToolTip(f"{APP_NAME} — en pause jusqu'à {at}")
         else:
@@ -427,7 +466,7 @@ class MainWindow(QtWidgets.QMainWindow):
                                             "Mode discret : l'image de la caméra n'est jamais "
                                             "affichée.", "eye_off")
             self.side_state.setText("● À l'arrêt")
-            self.side_state.setStyleSheet(f"color: {MUTED};")
+            style(self.side_state, "color: {fg};", fg=MUTED)
             self.side_detail.setText(PROFILES[self.settings.profile].label)
             self.tray.setToolTip(f"{APP_NAME} — à l'arrêt")
         self._set_running_ui(False)
@@ -508,7 +547,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self._add_alert(alert)
         self._set_tray(snap.state)
         self.side_state.setText(f"● {view['pill']}")
-        self.side_state.setStyleSheet(f"color: {color};")
+        style(self.side_state, "color: {fg};", fg=color)
         mode = "CNN + MediaPipe" if self.engine.cnn_active else "MediaPipe"
         self.side_detail.setText(f"{self.engine.fps:.0f} images/s · {mode}")
         self.details.footer.setText(
@@ -587,7 +626,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.home.set_error(message)
         self.home.video.set_message("Caméra indisponible", message, "warning")
         self.side_state.setText("● Erreur")
-        self.side_state.setStyleSheet(f"color: {DANGER};")
+        style(self.side_state, "color: {fg};", fg=DANGER)
         self.side_detail.setText("La surveillance n'a pas pu démarrer")
         self._set_tray(None)
         self.mini.show_state("Erreur", message, DANGER, None)
@@ -684,13 +723,13 @@ def _register_windows_identity() -> None:
         pass  # purement cosmétique : ne doit jamais empêcher le lancement
 
 
-def create_app() -> QtWidgets.QApplication:
+def create_app(theme: str = "systeme") -> QtWidgets.QApplication:
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv[:1])
     app.setApplicationName(APP_NAME)
     app.setApplicationDisplayName(APP_NAME)
     app.setQuitOnLastWindowClosed(False)
     app.setStyle("Fusion")
-    app.setStyleSheet(QSS)
+    apply_theme(theme, app)
     return app
 
 
@@ -705,14 +744,14 @@ def run_gui(profile: str | None = None, camera: int | None = None, sound: bool |
     if _hand_over_to_running_instance(port, show=not (minimized or tray)):
         return 0
     _register_windows_identity()
-    app = create_app()
+    settings = store.load()
+    app = create_app(settings.theme)
     try:  # icône utilisée par Windows dans les notifications
         from ..config import DATA_DIR
 
         make_icon(size=128).pixmap(128, 128).save(str(DATA_DIR / "icon.png"))
     except Exception:
         pass
-    settings = store.load()
     if profile in PROFILES:
         settings.profile = profile
     if camera is not None:
@@ -723,7 +762,11 @@ def run_gui(profile: str | None = None, camera: int | None = None, sound: bool |
         autostart = True
     elif not tray:
         window.show()
-    if autostart or (settings.start_on_launch and not tray):
+    first_run = not settings.onboarded and not (minimized or tray)
+    if first_run:
+        # Premier lancement à la main : l'assistant d'abord (il propose de démarrer à la fin).
+        QtCore.QTimer.singleShot(250, window.run_wizard)
+    elif autostart or (settings.start_on_launch and not tray):
         QtCore.QTimer.singleShot(200, window.start)
     return app.exec()
 

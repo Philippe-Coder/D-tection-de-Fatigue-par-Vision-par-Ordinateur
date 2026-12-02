@@ -11,7 +11,8 @@ from ..analyzer import HEAD_BACK_DEG, HEAD_TILT_DEG, TOO_CLOSE_CM
 from ..config import DATA_DIR, PROFILES
 from ..settings import NOTIFY_LEVELS, VOLUMES, Settings
 from ..storage import recent_sessions
-from .theme import ACCENT, DANGER, FAINT, LEVEL_COLORS, MUTED, OK, TEXT, VIOLET, WARN, glyph_icon
+from .theme import (ACCENT, BORDER, DANGER, FAINT, LEVEL_COLORS, MUTED, OK, ON_ACCENT, TEXT,
+                    THEME_LABELS, THEMES, VIOLET, WARN, glyph_icon, qcolor, style)
 from .widgets import (AlertFeed, Card, Gauge, IconLabel, Separator, SettingRow, Sparkline,
                       StatePill, StatTile, Toggle, VideoView, fmt_duration, icon_button, label,
                       score_color)
@@ -247,7 +248,7 @@ class HomePage(Page):
             return self._secondary(running)
         self.start_btn.setText(text)
         self.start_btn.setIcon(glyph_icon("stop" if running else "play",
-                                          DANGER if running else "#07101F", 16))
+                                          DANGER if running else ON_ACCENT, 16))
         self.start_btn.setToolTip("Arrêter la surveillance" if running else "")
         self.start_btn.setProperty("running", state)
         self.start_btn.style().unpolish(self.start_btn)
@@ -269,7 +270,7 @@ class HomePage(Page):
         self.meta.setText(" · ".join(x for x in (profile_label, camera_label) if x))
         for t in self._tiles:
             t.set("—", FAINT)
-        self.video.set_border("#222D40")
+        self.video.set_border(BORDER)
 
     def set_starting(self, message: str) -> None:
         self._set_primary(True)
@@ -290,7 +291,7 @@ class HomePage(Page):
         self.meta.setText(profile_label)
         for t in self._tiles:
             t.set("—", FAINT)
-        self.video.set_border("#222D40")
+        self.video.set_border(BORDER)
 
     def set_error(self, message: str) -> None:
         self._set_primary(False, "  Réessayer")
@@ -338,7 +339,11 @@ class DetailsPage(Page):
 
         chart = Card("Dernière minute", "details")
         for text, color in (("Vigilance", OK), ("Ouverture des yeux", VIOLET)):
-            chart.header.addWidget(label(f"<span style='color:{color}'>●</span> {text}", "small"))
+            dot = label("●")
+            style(dot, "color: {fg}; font-size: 11px;", fg=color)
+            chart.header.addWidget(dot)
+            chart.header.addWidget(label(text, "small"))
+            chart.header.addSpacing(6)
         self.spark = Sparkline([("vigilance", OK), ("yeux", VIOLET)])
         chart.body.addWidget(self.spark, 1)
         left.addWidget(chart, 1)
@@ -455,7 +460,7 @@ class HistoryPage(Page):
             for c, (text, color) in enumerate(cells):
                 item = QtWidgets.QTableWidgetItem(text)
                 item.setTextAlignment(Qt.AlignCenter)
-                item.setForeground(QtGui.QBrush(QtGui.QColor(color)))
+                item.setForeground(QtGui.QBrush(qcolor(color)))
                 self.table.setItem(r, c, item)
         self.empty.setVisible(not sessions)
         self.table.setVisible(bool(sessions))
@@ -476,6 +481,7 @@ class SettingsPage(Page):
     changed = QtCore.Signal(str, object)
     test_alarm = QtCore.Signal()
     autostart_changed = QtCore.Signal(bool)
+    wizard_requested = QtCore.Signal()
 
     def __init__(self, autostart_supported: bool, parent=None):
         super().__init__("Réglages", "Enregistrés automatiquement.", parent)
@@ -540,6 +546,10 @@ class SettingsPage(Page):
 
         # ---- affichage
         sec = self._section(col, "Affichage et confidentialité", "shield")
+        self.theme = self._combo(sec, "theme", "Thème",
+                                 "« Comme Windows » suit le mode clair ou sombre du système.",
+                                 [(THEME_LABELS[t], t) for t in THEMES])
+        sec.body.addWidget(Separator())
         self.show_video = self._toggle(
             sec, "show_video", "Afficher la vidéo",
             "Désactivé (mode discret), l'image de la caméra n'est jamais affichée ; "
@@ -569,6 +579,12 @@ class SettingsPage(Page):
         self._row(sec, "Données locales",
                   f"Historique et réglages : {DATA_DIR}. Aucune image n'y est enregistrée.",
                   folder)
+        sec.body.addWidget(Separator())
+        wizard = QtWidgets.QPushButton("Relancer l'assistant")
+        wizard.setCursor(Qt.PointingHandCursor)
+        wizard.clicked.connect(self.wizard_requested)
+        self._row(sec, "Assistant de démarrage",
+                  "Choix du profil, test de la caméra et de l'éclairage, préférences.", wizard)
 
         about = label(f"Fatigue Guard {__version__} · Traitement 100 % local, aucune image "
                       "enregistrée ni envoyée · Licence MIT", "faint", wrap=True)
@@ -631,6 +647,7 @@ class SettingsPage(Page):
             self.fullscreen.setChecked(s.fullscreen_alarm)
             self.notify.setCurrentIndex(max(0, self.notify.findData(s.notify)))
             self.pause.setCurrentIndex(max(0, self.pause.findData(s.pause_min)))
+            self.theme.setCurrentIndex(max(0, self.theme.findData(s.theme)))
             self.show_video.setChecked(s.show_video)
             self.landmarks.setChecked(s.show_landmarks)
             self.mini.setChecked(s.mini_window)

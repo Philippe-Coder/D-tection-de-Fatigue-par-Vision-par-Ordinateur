@@ -17,6 +17,7 @@ SETTINGS_PATH = DATA_DIR / "settings.json"
 
 VOLUMES = ("faible", "normal", "fort")
 NOTIFY_LEVELS = ("toutes", "importantes", "alarmes")
+THEMES = ("systeme", "sombre", "clair")
 
 
 @dataclass
@@ -33,9 +34,13 @@ class Settings:
     mini_pos: list[int] | None = None  # position de la mini-fenêtre (x, y)
     start_on_launch: bool = False      # démarrer la surveillance dès l'ouverture
     pause_min: int = 15                # durée du bouton « Pause »
+    theme: str = "systeme"             # systeme | sombre | clair
+    onboarded: bool = False            # assistant de premier lancement terminé
 
     def validate(self) -> Settings:
         defaults = Settings()
+        if self.theme not in THEMES:
+            self.theme = defaults.theme
         if self.profile not in PROFILES:
             self.profile = defaults.profile
         if not isinstance(self.camera, int) or not 0 <= self.camera <= 9:

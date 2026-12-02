@@ -81,6 +81,10 @@ fatigue-guard profiles                     # liste des profils
 
 Options communes à `gui` et `run` : `--profile`, `--camera N`, `--no-sound`, `--no-cnn`, `--port`. Sans `--profile` ni `--camera`, ce sont les valeurs choisies dans les réglages qui s'appliquent.
 
+### Premier lancement
+
+Un assistant de cinq étapes vous accueille : présentation, choix de votre usage (profil), **test de la caméra et de l'éclairage** en direct (visage détecté, pièce assez éclairée, bonne distance, visage centré, avec un conseil pour chaque problème), préférences (thème, sons, alarme, démarrage avec Windows), puis démarrage. On peut le passer, et le relancer à tout moment depuis *Réglages → Système*.
+
 ### Le tableau de bord
 
 | Page | Contenu |
@@ -97,6 +101,7 @@ Raccourcis : `Ctrl+1` à `Ctrl+4` pour changer de page.
 - **Pause guidée 20-20-20** : proposée quand vous travaillez depuis longtemps ; 20 s à regarder au loin, avec compte à rebours.
 - **Mini-fenêtre** : petite fenêtre toujours visible, déplaçable, avec votre score et votre état.
 - **Mode discret** : la vidéo n'est jamais affichée, l'analyse continue normalement.
+- **Thème clair ou sombre** : par défaut, il suit le mode de Windows, y compris quand celui-ci change. Les deux palettes respectent un contraste d'au moins 4,5:1 (norme WCAG AA), et l'état est toujours écrit en toutes lettres, jamais signalé par la couleur seule.
 
 Les réglages sont enregistrés automatiquement dans `~/.fatigue_guard/settings.json`.
 
@@ -197,6 +202,7 @@ fatigue_guard/
 │   ├── widgets.py   jauge, interrupteur, tuiles, vidéo, fil d'alertes
 │   ├── pages.py     Accueil, Détails, Historique, Réglages
 │   ├── overlays.py  alarme plein écran, pause guidée, mini-fenêtre
+│   ├── onboarding.py assistant de premier lancement, test caméra et éclairage
 │   └── window.py    fenêtre principale, zone de notification, lancement
 ├── cli.py         ligne de commande
 └── training.py    entraînement du CNN

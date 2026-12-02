@@ -8,10 +8,14 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
 from .. import alerts as sound
-from .theme import BG, BORDER, CARD, DANGER, FAINT, MUTED, OK, TEXT, glyph_icon
+from .theme import BG, BORDER, CARD, MUTED, OK, TEXT, glyph_icon, qcolor, style
 from .widgets import Gauge, IconLabel, label
 
 ESCALATE_AFTER_S = 10.0
+# L'alarme garde toujours ses couleurs, quel que soit le thème : elle doit saisir.
+ALARM_RED = "#FB5C74"
+ALARM_MUTED = "#B8A4AA"
+ALARM_FAINT = "#8A7A80"
 
 
 class AlarmOverlay(QtWidgets.QWidget):
@@ -41,13 +45,13 @@ class AlarmOverlay(QtWidgets.QWidget):
         panel.setObjectName("alarmPanel")
         panel.setStyleSheet(
             f"QFrame#alarmPanel {{ background: rgba(14, 6, 10, 0.92); border-radius: 28px;"
-            f" border: 2px solid {DANGER}; }}")
+            f" border: 2px solid {ALARM_RED}; }}")
         panel.setFixedWidth(640)
         lay = QtWidgets.QVBoxLayout(panel)
         lay.setContentsMargins(48, 40, 48, 36)
         lay.setSpacing(14)
 
-        icon = IconLabel("warning", 56, DANGER)
+        icon = IconLabel("warning", 56, ALARM_RED)
         icon.setFixedSize(80, 80)
         lay.addWidget(icon, 0, Qt.AlignHCenter)
         self.title = label("RÉVEILLEZ-VOUS !")
@@ -62,7 +66,7 @@ class AlarmOverlay(QtWidgets.QWidget):
         lay.addWidget(self.message)
         self.elapsed = label("")
         self.elapsed.setAlignment(Qt.AlignCenter)
-        self.elapsed.setStyleSheet(f"font-size: 13px; color: {MUTED};")
+        self.elapsed.setStyleSheet(f"font-size: 13px; color: {ALARM_MUTED};")
         lay.addWidget(self.elapsed)
         lay.addSpacing(14)
 
@@ -72,7 +76,7 @@ class AlarmOverlay(QtWidgets.QWidget):
         self.ack_btn.setCursor(Qt.PointingHandCursor)
         self.ack_btn.setMinimumHeight(60)
         self.ack_btn.setStyleSheet(
-            f"QPushButton {{ background: {DANGER}; color: #FFFFFF; border: none;"
+            f"QPushButton {{ background: {ALARM_RED}; color: #FFFFFF; border: none;"
             " border-radius: 16px; font-size: 20px; font-weight: 700; }"
             " QPushButton:hover { background: #FF7A8E; }"
             " QPushButton:focus { border: 3px solid #FFFFFF; }")
@@ -89,7 +93,7 @@ class AlarmOverlay(QtWidgets.QWidget):
         lay.addWidget(self.pause_btn)
         hint = label("Entrée ou Espace : je suis réveillé")
         hint.setAlignment(Qt.AlignCenter)
-        hint.setStyleSheet(f"font-size: 12px; color: {FAINT};")
+        hint.setStyleSheet(f"font-size: 12px; color: {ALARM_FAINT};")
         lay.addWidget(hint)
 
         row = QtWidgets.QHBoxLayout()
@@ -161,12 +165,12 @@ class AlarmOverlay(QtWidgets.QWidget):
         p = QtGui.QPainter(self)
         speed = 9 if self._escalated else 5
         pulse = 0.5 + 0.5 * math.sin(time.monotonic() * speed)
-        p.fillRect(self.rect(), QtGui.QColor(6, 4, 8, 215))
-        red = QtGui.QColor(DANGER)
+        p.fillRect(self.rect(), qcolor(6, 4, 8, 215))
+        red = qcolor(ALARM_RED)
         red.setAlphaF(0.20 + 0.25 * pulse)
         grad = QtGui.QRadialGradient(QtCore.QPointF(self.rect().center()),
                                      max(self.width(), self.height()) * 0.7)
-        grad.setColorAt(0.0, QtGui.QColor(0, 0, 0, 0))
+        grad.setColorAt(0.0, qcolor(0, 0, 0, 0))
         grad.setColorAt(1.0, red)
         p.fillRect(self.rect(), grad)
         p.end()
@@ -183,15 +187,15 @@ class CountdownRing(QtWidgets.QWidget):
         p = QtGui.QPainter(self)
         p.setRenderHint(QtGui.QPainter.Antialiasing)
         r = QtCore.QRectF(10, 10, self.width() - 20, self.height() - 20)
-        p.setPen(QtGui.QPen(QtGui.QColor(BORDER), 10, Qt.SolidLine, Qt.RoundCap))
+        p.setPen(QtGui.QPen(qcolor(BORDER), 10, Qt.SolidLine, Qt.RoundCap))
         p.drawEllipse(r)
-        p.setPen(QtGui.QPen(QtGui.QColor(OK), 10, Qt.SolidLine, Qt.RoundCap))
+        p.setPen(QtGui.QPen(qcolor(OK), 10, Qt.SolidLine, Qt.RoundCap))
         p.drawArc(r, 90 * 16, int(360 * 16 * self.fraction))
         font = QtGui.QFont("Segoe UI Variable Display")
         font.setPixelSize(44)
         font.setBold(True)
         p.setFont(font)
-        p.setPen(QtGui.QColor(TEXT))
+        p.setPen(qcolor(TEXT))
         p.drawText(r, Qt.AlignCenter, self.text)
         p.end()
 
@@ -208,8 +212,8 @@ class BreakDialog(QtWidgets.QDialog):
         outer = QtWidgets.QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         panel = QtWidgets.QFrame()
-        panel.setStyleSheet(f"QFrame {{ background: {CARD}; border: 1px solid {BORDER};"
-                            " border-radius: 22px; }")
+        style(panel, "QFrame {{ background: {bg}; border: 1px solid {bd}; border-radius: 22px; }}",
+              bg=CARD, bd=BORDER)
         outer.addWidget(panel)
         lay = QtWidgets.QVBoxLayout(panel)
         lay.setContentsMargins(36, 30, 36, 26)
@@ -336,7 +340,7 @@ class MiniWindow(QtWidgets.QWidget):
 
     def show_state(self, state: str, detail: str, color: str, score: float | None) -> None:
         self.state.setText(state)
-        self.state.setStyleSheet(f"font-size: 15px; font-weight: 700; color: {color};")
+        style(self.state, "font-size: 15px; font-weight: 700; color: {fg};", fg=color)
         fm = self.detail.fontMetrics()
         self.detail.setText(fm.elidedText(detail, Qt.ElideRight, max(80, self.detail.width())))
         self.detail.setToolTip(detail)
@@ -356,8 +360,8 @@ class MiniWindow(QtWidgets.QWidget):
         p = QtGui.QPainter(self)
         p.setRenderHint(QtGui.QPainter.Antialiasing)
         r = QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        p.setBrush(QtGui.QColor(BG))
-        border = QtGui.QColor(self._color)
+        p.setBrush(qcolor(BG))
+        border = qcolor(self._color)
         border.setAlphaF(0.6)
         p.setPen(QtGui.QPen(border, 1.5))
         p.drawRoundedRect(r, 18, 18)

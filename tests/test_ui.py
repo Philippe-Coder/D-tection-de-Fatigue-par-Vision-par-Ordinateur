@@ -99,6 +99,9 @@ def window(qapp, tmp_path, monkeypatch):
     monkeypatch.setattr(alerts, "loop", lambda *a, **k: None)
     w = win_mod.MainWindow(store.Settings(), port=8792, persist=True)
     yield w
+    from fatigue_guard.ui.theme import apply_theme
+
+    apply_theme("sombre")
     w.alarm.dismiss()
     w.engine.stop(wait=True)
     w.server.stop()
@@ -174,6 +177,104 @@ def test_pause_from_alarm_then_resume(window, monkeypatch):
     window.home.start_btn.click()  # « Reprendre maintenant »
     assert started and window._paused_until is None
     assert not window._resume_timer.isActive()
+
+
+def test_theme_switch_restyles_everything_live(window, qapp):
+    from fatigue_guard.ui import theme
+
+    window._setting_changed("theme", "clair")
+    assert theme.current_theme() == "clair"
+    assert theme.PALETTES["clair"]["bg"] in qapp.styleSheet()
+    tile = window.home.t_eyes
+    tile.set("4 %", theme.WARN)
+    assert theme.PALETTES["clair"]["warn"] in tile.value.styleSheet()
+    window._setting_changed("theme", "sombre")
+    # Le même widget a été recoloré sans être recréé.
+    assert theme.PALETTES["sombre"]["warn"] in tile.value.styleSheet()
+    assert store.load().theme == "sombre"
+
+
+def test_light_palette_keeps_readable_contrast():
+    from fatigue_guard.ui.theme import PALETTES
+
+    def luminance(hex_color):
+        rgb = [int(hex_color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        lin = [v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in rgb]
+        return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+    def contrast(a, b):
+        hi, lo = sorted((luminance(a), luminance(b)), reverse=True)
+        return (hi + 0.05) / (lo + 0.05)
+
+    for name, pal in PALETTES.items():
+        for token in ("text", "muted", "ok", "warn", "danger", "accent"):
+            assert contrast(pal[token], pal["card"]) >= 4.5, (name, token)
+
+
+def test_image_check_reports_light_and_framing():
+    import numpy as np
+
+    from fatigue_guard.ui.onboarding import assess
+
+    def face(cx, cy, width):
+        xs = np.linspace(cx - width / 2, cx + width / 2, 20)
+        ys = np.linspace(cy - width * 0.6, cy + width * 0.6, 20)
+        return np.stack([xs, ys, np.zeros(20)], axis=1)
+
+    shape = (480, 640, 3)
+    lit = np.full((480, 640), 140, np.uint8)
+    dark = np.full((480, 640), 35, np.uint8)
+    assert assess(shape, None, lit)["face"] is False
+    assert assess(shape, face(0.5, 0.5, 0.3), lit) == {
+        "face": True, "light": "ok", "framing": "ok", "brightness": 140.0}
+    assert assess(shape, face(0.5, 0.5, 0.3), dark)["light"] == "dark"
+    assert assess(shape, face(0.5, 0.5, 0.08), lit)["framing"] == "far"
+    assert assess(shape, face(0.5, 0.5, 0.7), lit)["framing"] == "close"
+    assert assess(shape, face(0.15, 0.5, 0.25), lit)["framing"] == "off"
+
+
+def test_wizard_choices_are_applied(window, monkeypatch):
+    from PySide6 import QtWidgets
+
+    from fatigue_guard.ui import onboarding
+
+    started = []
+    monkeypatch.setattr(window.engine, "start", lambda: started.append(True))
+
+    def fake_exec(self):
+        self._pick_profile("conduite")
+        self.go(3)
+        self.fullscreen.setChecked(False)
+        self.go(4)
+        assert "Conduite" in " ".join(
+            w.text() for w in self.findChildren(QtWidgets.QLabel))
+        return QtWidgets.QDialog.Accepted
+
+    monkeypatch.setattr(onboarding.Onboarding, "exec", fake_exec)
+    assert window.run_wizard() is True
+    saved = store.load()
+    assert saved.onboarded and saved.profile == "conduite" and saved.fullscreen_alarm is False
+    assert window.engine.profile.key == "conduite"
+    assert started  # « Démarrer la surveillance maintenant » est coché par défaut
+
+
+def test_skipped_wizard_does_not_come_back_and_restores_theme(window, monkeypatch):
+    from PySide6 import QtWidgets
+
+    from fatigue_guard.ui import onboarding, theme
+
+    window._setting_changed("theme", "sombre")
+
+    def fake_exec(self):
+        self._pick_theme("clair")  # aperçu en direct…
+        assert theme.current_theme() == "clair"
+        return QtWidgets.QDialog.Rejected  # … puis « Passer l'assistant »
+
+    monkeypatch.setattr(onboarding.Onboarding, "exec", fake_exec)
+    assert window.run_wizard() is False
+    assert theme.current_theme() == "sombre"
+    assert store.load().onboarded is True
+    assert store.load().profile == store.Settings().profile
 
 
 def test_mini_window_toggle_is_remembered(window):
