@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Fatigue Guard",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Affiche votre niveau de vigilance sur l'icône du navigateur et vous alerte en cas de fatigue ou de distraction.",
   "icons": {
     "16": "icons/icon16.png",
