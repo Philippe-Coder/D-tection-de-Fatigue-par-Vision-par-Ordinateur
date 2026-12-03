@@ -689,11 +689,18 @@ class VideoView(QtWidgets.QWidget):
 
 
 class AlertFeed(QtWidgets.QWidget):
-    """Fil d'alertes : les plus récentes en haut, le texte n'est jamais tronqué."""
+    """Fil d'alertes : les plus récentes en haut, le texte n'est jamais tronqué.
+
+    Une alerte ajoutée avec une clé propose « Fausse alerte » / « C'était
+    juste » ; le choix est émis par `feedback(clé, juste)`.
+    """
+
+    feedback = QtCore.Signal(int, bool)
 
     def __init__(self, limit: int, empty_text: str, scrollable: bool = False, parent=None):
         super().__init__(parent)
         self._limit = limit
+        self._asks: dict[int, QtWidgets.QWidget] = {}
         outer = QtWidgets.QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         inner = QtWidgets.QWidget()
@@ -713,7 +720,7 @@ class AlertFeed(QtWidgets.QWidget):
         self._rows.insertWidget(0, self.empty)
         self._items: list[QtWidgets.QWidget] = []
 
-    def add(self, stamp: str, message: str, color: str) -> None:
+    def add(self, stamp: str, message: str, color: str, key: int | None = None) -> None:
         self.empty.hide()
         row = QtWidgets.QWidget()
         lay = QtWidgets.QHBoxLayout(row)
@@ -727,20 +734,58 @@ class AlertFeed(QtWidgets.QWidget):
         msg = label(message, wrap=True)
         msg.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
         text.addWidget(msg)
-        text.addWidget(label(stamp, "faint"))
+        foot = QtWidgets.QHBoxLayout()
+        foot.setSpacing(4)
+        foot.addWidget(label(stamp, "faint"))
+        foot.addStretch(1)
+        if key is not None:
+            ask = QtWidgets.QWidget()
+            al = QtWidgets.QHBoxLayout(ask)
+            al.setContentsMargins(0, 0, 0, 0)
+            al.setSpacing(2)
+            for text_, verdict, tip in (
+                    ("Fausse alerte", False, "Cette alerte n'était pas justifiée : Fatigue Guard "
+                                             "en tiendra compte pour vous."),
+                    ("C'était juste", True, "L'alerte était justifiée.")):
+                btn = QtWidgets.QPushButton(text_)
+                btn.setObjectName("link")
+                btn.setCursor(Qt.PointingHandCursor)
+                btn.setToolTip(tip)
+                btn.clicked.connect(lambda _=False, k=key, v=verdict: self.feedback.emit(k, v))
+                al.addWidget(btn)
+            foot.addWidget(ask)
+            self._asks[key] = ask
+        text.addLayout(foot)
         lay.addLayout(text, 1)
+        row.setProperty("feedback_key", key)
         self._rows.insertWidget(0, row)
         self._items.insert(0, row)
         while len(self._items) > self._limit:
             old = self._items.pop()
+            self._asks.pop(old.property("feedback_key"), None)
             self._rows.removeWidget(old)
+            old.hide()          # sinon reste peinte jusqu'à sa destruction différée
             old.deleteLater()
+
+    def mark(self, key: int, text: str) -> None:
+        """Remplace les boutons de retour d'une alerte par un court accusé."""
+        ask = self._asks.pop(key, None)
+        if ask is None:
+            return
+        lay = ask.layout()
+        while lay.count():
+            item = lay.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        lay.addWidget(label(text, "faint"))
 
     def clear(self) -> None:
         for row in self._items:
             self._rows.removeWidget(row)
+            row.hide()
             row.deleteLater()
         self._items.clear()
+        self._asks.clear()
         self.empty.show()
 
 

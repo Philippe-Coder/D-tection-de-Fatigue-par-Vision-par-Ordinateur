@@ -95,7 +95,10 @@ def qapp():
 def window(qapp, tmp_path, monkeypatch):
     from fatigue_guard.ui import window as win_mod
 
+    from fatigue_guard import storage
+
     monkeypatch.setattr(store, "SETTINGS_PATH", tmp_path / "settings.json")
+    monkeypatch.setattr(storage, "DB_PATH", tmp_path / "history.db")
     monkeypatch.setattr(alerts, "loop", lambda *a, **k: None)
     w = win_mod.MainWindow(store.Settings(), port=8792, persist=True)
     yield w
@@ -151,6 +154,16 @@ def test_sleep_alarm_opens_fullscreen_overlay_and_ack_closes_it(window):
     assert "2.0 s" in window.alarm.message.text()
     window.alarm.ack_btn.click()
     assert not window.alarm.isVisible()
+
+
+def test_alarm_overlay_paints_its_backdrop(window):
+    """Le fond assombri et le halo rouge se dessinent (régression : exception au dessin)."""
+    window._test_alarm()
+    window.alarm.resize(800, 600)
+    image = window.alarm.grab().toImage()
+    corner = image.pixelColor(2, 2)
+    assert corner.alpha() > 150 and corner.red() > corner.blue()   # sombre, teinté de rouge
+    window.alarm.dismiss()
 
 
 def test_distraction_alarm_does_not_cover_the_screen(window):

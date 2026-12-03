@@ -299,6 +299,12 @@ QPushButton#primary[running="true"] {{
 QPushButton#primary[running="true"]:hover {{ background: {rgba(DANGER, 0.12)}; }}
 QPushButton#ghost {{ background: transparent; border: none; color: {k[MUTED]}; padding: 6px 10px; }}
 QPushButton#ghost:hover {{ color: {k[TEXT]}; background: {k[HOVER]}; }}
+QPushButton#link {{
+    background: transparent; border: 1px solid transparent; border-radius: 6px;
+    color: {k[MUTED]}; padding: 1px 6px; font-size: 11px; font-weight: 600;
+}}
+QPushButton#link:hover {{ color: {k[ACCENT]}; background: {k[HOVER]}; }}
+QPushButton#link:focus {{ border-color: {k[ACCENT]}; }}
 QPushButton#nav {{
     background: transparent; border: none; border-radius: 10px; text-align: left;
     padding: 10px 14px; color: {k[MUTED]}; font-size: 14px; font-weight: 600;

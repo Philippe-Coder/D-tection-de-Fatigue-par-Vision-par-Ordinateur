@@ -66,8 +66,12 @@ def build_parser() -> argparse.ArgumentParser:
     auto.add_argument("--no-monitoring", action="store_true",
                       help="lance l'application sans démarrer la surveillance (caméra éteinte)")
 
+    learn = sub.add_parser("learn", help="ce que Fatigue Guard a appris de vos retours")
+    learn.add_argument("action", choices=["status", "reset"], nargs="?", default="status")
+    learn.add_argument("-y", "--yes", action="store_true", help="oublie sans confirmation")
+
     sub.add_parser("profiles", help="liste les profils disponibles")
-    doctor = sub.add_parser("doctor", help="vérifie la caméra et les modèles")
+    doctor =sub.add_parser("doctor", help="vérifie la caméra et les modèles")
     doctor.add_argument("-c", "--camera", type=int, default=0)
 
     quit_ = sub.add_parser("quit", help="ferme l'application si elle est ouverte")
@@ -117,6 +121,10 @@ def cmd_run(args) -> int:
                     on_update=on_update, on_error=errors.append,
                     on_status=lambda m: status.update(msg=m))
     engine.volume = saved.volume
+    if saved.learn_feedback:
+        from .learning.tuning import all_tunings
+
+        engine.set_tunings(all_tunings())   # ce qui a été appris dans l'application
     server = StatusServer(engine.status, args.port)
     server.start()
 
@@ -376,6 +384,39 @@ def cmd_autostart(args) -> int:
     return 0
 
 
+def cmd_learn(args) -> int:
+    from . import storage
+    from .learning.feedback import MIN_FEEDBACK
+    from .learning.tuning import describe
+    from .settings import load as load_settings
+
+    if args.action == "reset":
+        if not args.yes:
+            try:
+                answer = input("Oublier tous vos retours et ressentis ? [o/N] ")
+            except EOFError:
+                answer = ""
+            if answer.strip().lower() not in ("o", "oui", "y", "yes"):
+                print("Rien n'a été effacé.")
+                return 1
+        storage.clear_learning()
+        print("Retours oubliés : les seuils reviennent aux réglages d'usine.")
+        return 0
+
+    lines = describe()
+    if not load_settings().learn_feedback:
+        print("Apprentissage désactivé dans les réglages : rien n'est appliqué.")
+    if not lines:
+        print("Rien d'appris pour l'instant. Répondez « Fausse alerte » ou « C'était juste » "
+              "sous les alertes de l'application.")
+        return 0
+    for line in lines:
+        print(f"• {line}")
+    print(f"\nUn réglage bouge à partir de {MIN_FEEDBACK} retours. Conduite et examen ne changent "
+          "jamais ; les alarmes d'endormissement ne sont jamais assouplies.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     command = args.command or "gui"
@@ -407,6 +448,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_quit(args)
     if command == "selftest":
         return cmd_selftest(args)
+    if command == "learn":
+        return cmd_learn(args)
     if command == "evaluate":
         from .evaluation import replay, run
 

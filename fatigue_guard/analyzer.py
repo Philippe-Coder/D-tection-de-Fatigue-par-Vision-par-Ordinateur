@@ -43,6 +43,7 @@ YAWN_S = 1.5
 # Mesuré sur un vrai bâillement : la bouche plafonne vers 0,30-0,55 ; la parole
 # dépasse rarement 0,30 et jamais 1,5 s d'affilée.
 YAWN_LEVEL = 0.32
+GAZE_AWAY = 0.6          # regard latéral (blendshapes, -1..1) compté comme « ailleurs »
 BRIEF_LOSS_S = 0.6       # trou de détection toléré sans remettre les chronos à zéro
 BREAK_RESET_S = 120.0    # absence qui compte comme une vraie pause
 MAX_DT = 0.5
@@ -199,6 +200,9 @@ class Alert:
     level: str     # info | warn | alarm
     message: str
     t: float = 0.0
+    # Mesures au moment de l'alerte (angles, durées) : conservées avec votre
+    # retour « fausse alerte / c'était juste » pour l'apprentissage local.
+    data: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -267,8 +271,13 @@ def _clip01(x: float) -> float:
 
 
 class FatigueAnalyzer:
-    def __init__(self, profile: Profile):
+    def __init__(self, profile: Profile, tuning: dict[str, float] | None = None):
         self.profile = profile
+        # Ajustements appris de vos retours (learning/feedback.py) : des
+        # multiplicateurs ≥ 1 sur quelques seuils de distraction, jamais sur
+        # les alarmes d'endormissement.
+        self.tuning: dict[str, float] = dict(tuning or {})
+        self.max_fatigue = 0.0
         self.t0: float | None = None
         self.last_t: float | None = None
 
@@ -352,14 +361,18 @@ class FatigueAnalyzer:
         self.calibrated = False
         self._rebase = None
 
-    def _alert(self, out: list[Alert], t: float, kind: str, level: str, msg: str) -> None:
+    def _tune(self, key: str) -> float:
+        return max(1.0, float(self.tuning.get(key, 1.0)))
+
+    def _alert(self, out: list[Alert], t: float, kind: str, level: str, msg: str,
+               data: dict | None = None) -> None:
         last = self._last_alert.get(kind)
         if last is not None and t - last < COOLDOWN[level]:
             return
         self._last_alert[kind] = t
         if level == "alarm":
             self.total_alarms += 1
-        out.append(Alert(kind, level, msg, t))
+        out.append(Alert(kind, level, msg, t, data or {}))
 
     @staticmethod
     def _calib_stable(frames: list[FaceMetrics]) -> bool:
@@ -429,7 +442,7 @@ class FatigueAnalyzer:
             lost = (self._lost_asleep
                     and max(1.0, p.microsleep_s * 1.5) <= absent_for <= LOST_ALARM_MAX_S)
             asleep = self._lost_in_posture and self._sleep_evidence >= p.posture_s
-            is_absent = p.absent_s > 0 and absent_for >= p.absent_s
+            is_absent = p.absent_s > 0 and absent_for >= p.absent_s * self._tune("absent_delay")
             self._frames.append((t, dt, lost or asleep, is_absent or lost or asleep, False))
             self._prune(self._frames, t, WINDOW_S)
             if lost or asleep:
@@ -440,7 +453,8 @@ class FatigueAnalyzer:
                                     critical="Tête basculée hors du champ")
             if is_absent:
                 self._alert(alerts, t, "absent", p.absent_level,
-                            "Visage non détecté — êtes-vous toujours là ?")
+                            "Visage non détecté — êtes-vous toujours là ?",
+                            {"absent_s": round(absent_for, 1)})
             return self._finish(snap, t, dt, alerts, distracted=is_absent,
                                 absent=absent_for >= max(1.0, min(p.absent_s or 3.0, 3.0)),
                                 away_s=absent_for, reason="Visage non détecté")
@@ -543,10 +557,13 @@ class FatigueAnalyzer:
                 self._closure_alarmed = True
                 self._long_closures.append(t)
             self._alert(alerts, t, "microsleep", "alarm",
-                        f"Yeux fermés depuis {closed_for:.1f} s — réveillez-vous !")
+                        f"Yeux fermés depuis {closed_for:.1f} s — réveillez-vous !",
+                        {"closed_s": round(closed_for, 2), "eye": round(eye, 2),
+                         "pitch": round(pitch, 1)})
 
         # ------------------------------------------------------ bâillements
-        yawn_for = self._yawn.update(t, m.mouth_open > YAWN_LEVEL)
+        yawn_level = min(0.9, YAWN_LEVEL * self._tune("yawn_level"))
+        yawn_for = self._yawn.update(t, m.mouth_open > yawn_level)
         if yawn_for >= YAWN_S and not self._yawn_counted:
             self._yawn_counted = True
             self._count_yawn(t, alerts)
@@ -564,12 +581,16 @@ class FatigueAnalyzer:
         reason = ""
         if self.calibrated:
             if p.head_down_s > 0:
-                head_down_for = self._head_down.update(t, pitch > p.pitch_deg)
+                # L'angle appris ne vaut que pour cette distraction ; la posture
+                # de sommeil « tête baissée » plus bas garde le seuil d'usine.
+                head_down_for = self._head_down.update(
+                    t, pitch > p.pitch_deg * self._tune("head_down_angle"))
                 if head_down_for >= p.head_down_s:
                     distracted = True
                     reason = "Tête baissée"
                     self._alert(alerts, t, "head_down", p.head_down_level,
-                                "Tête baissée — redressez-vous et regardez devant vous.")
+                                "Tête baissée — redressez-vous et regardez devant vous.",
+                                {"pitch": round(pitch, 1)})
 
             # --- Hochement : la tête pique du nez, yeux fermés, puis se redresse.
             if self._nod.update(t, pitch, None if blind else self._eye_is_closed, roll):
@@ -588,13 +609,14 @@ class FatigueAnalyzer:
             # --- Téléphone visible dans l'image (détecteur d'objets, voir objects.py).
             if p.phone_s > 0 and phone is not None:
                 phone_for = self._phone.update(t, phone)
-                if phone_for >= p.phone_s:
+                if phone_for >= p.phone_s * self._tune("phone_delay"):
                     distracted = True
                     reason = "Téléphone en main"
                     self._alert(alerts, t, "phone", p.phone_level,
                                 "Téléphone en main — posez-le et revenez à votre tâche."
                                 if p.key != "conduite" else
-                                "Téléphone au volant — posez-le immédiatement !")
+                                "Téléphone au volant — posez-le immédiatement !",
+                                {"phone_s": round(phone_for, 1)})
 
             # --- Postures de sommeil : tête en arrière, sur l'épaule, baissée.
             # Actives dans tous les profils : ce sont des signes d'endormissement,
@@ -655,14 +677,17 @@ class FatigueAnalyzer:
             head_down_for = max(head_down_for, posture_for)
 
             if p.look_away_s > 0:
-                head_away = abs(yaw) > p.yaw_deg
-                gaze_away = not (self._eye_is_closed or blind) and abs(m.gaze_h) > 0.6
+                head_away = abs(yaw) > p.yaw_deg * self._tune("look_away_angle")
+                gaze_limit = min(0.95, GAZE_AWAY * self._tune("gaze_away"))
+                gaze_away = not (self._eye_is_closed or blind) and abs(m.gaze_h) > gaze_limit
                 away_for = self._away.update(t, head_away or gaze_away)
                 if away_for >= p.look_away_s:
                     distracted = True
                     reason = "Regard détourné"
                     self._alert(alerts, t, "look_away", p.look_away_level,
-                                "Regard détourné — revenez à votre tâche.")
+                                "Regard détourné — revenez à votre tâche.",
+                                {"yaw": round(abs(yaw), 1), "gaze": round(abs(m.gaze_h), 2),
+                                 "by": "head" if head_away else "gaze"})
 
             if p.multi_face and self._multi.update(t, n_faces > 1) >= 2.0:
                 distracted = True
@@ -709,10 +734,13 @@ class FatigueAnalyzer:
                 + 0.20 * _clip01(len(self._nods) / 2.0)
                 + 0.30 * _clip01(len(self._long_closures) / 2.0)
             )
-            target = 100.0 * _clip01(raw)
+            # Gain appris de votre ressenti en fin de session : seulement à la hausse.
+            target = 100.0 * _clip01(raw * self._tune("fatigue_gain"))
             # Monte vite, redescend lentement.
             rate = 0.6 if target > self._fatigue else 0.08
             self._fatigue += (target - self._fatigue) * min(1.0, rate * dt)
+            # Maximum « avant gain » : c'est lui que le ressenti vient corriger.
+            self.max_fatigue = max(self.max_fatigue, self._fatigue / self._tune("fatigue_gain"))
 
             if perclos > 0.18 and present_time > 20.0:
                 self._alert(alerts, t, "perclos", "warn",
@@ -746,7 +774,7 @@ class FatigueAnalyzer:
                                    "yawns": self.total_yawns}
             c["last"] = t
             jaw_drop = self.base_jaw > 0 and m.jaw >= self.base_jaw * (1.0 + JAW_DROP)
-            if jaw_drop or m.mouth_open > YAWN_LEVEL or eyes_shut:
+            if jaw_drop or m.mouth_open > YAWN_LEVEL * self._tune("yawn_level") or eyes_shut:
                 c["sign"] = True
         elif c is not None and t - c["last"] > COVER_GRACE_S:
             self._cover = None

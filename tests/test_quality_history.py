@@ -231,11 +231,14 @@ def test_history_page_draws_charts_for_selected_period(qapp, tmp_path, monkeypat
     db = tmp_path / "h.db"
     monkeypatch.setattr(storage, "DB_PATH", db)
     now = datetime.now().timestamp()
+    # Session d'aujourd'hui, même si le test tourne juste après minuit.
+    midnight = datetime.combine(datetime.now().date(), datetime.min.time()).timestamp()
+    started = max(now - 3600, midnight + 1)
     with storage._connect(db) as conn:
         conn.execute("INSERT INTO sessions (started, ended, profile, duration_s, avg_vigilance) "
-                     "VALUES (?, ?, 'bureau', 900, 75)", (now - 3600, now - 2700))
+                     "VALUES (?, ?, 'bureau', 900, 75)", (started, now))
         conn.execute("INSERT INTO events (session_id, t, kind, level, message) "
-                     "VALUES (1, ?, 'yawn', 'warn', '')", (now - 3000,))
+                     "VALUES (1, ?, 'yawn', 'warn', '')", ((started + now) / 2,))
     page = HistoryPage()
     page.resize(1000, 600)
     page.refresh()

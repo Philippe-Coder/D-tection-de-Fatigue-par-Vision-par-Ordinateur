@@ -127,6 +127,53 @@ def head_label(snap) -> tuple[str, bool]:
     return "Droite", True
 
 
+# Échelle de somnolence de Karolinska : on propose les cinq repères nommés.
+KSS_CHOICES = ((1, "Très éveillé"), (3, "Éveillé"), (5, "Entre les deux"),
+               (7, "Somnolent"), (9, "Je luttais contre le sommeil"))
+
+
+class SelfReport(QtWidgets.QFrame):
+    """Question facultative en fin de session : « Comment vous sentiez-vous ? »."""
+
+    answered = QtCore.Signal(int)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("card")
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(18, 14, 14, 14)
+        lay.setSpacing(10)
+        head = QtWidgets.QHBoxLayout()
+        head.setSpacing(10)
+        head.addWidget(IconLabel("sleep", 18, ACCENT), 0, Qt.AlignTop)
+        texts = QtWidgets.QVBoxLayout()
+        texts.setSpacing(2)
+        texts.addWidget(label("Comment vous sentiez-vous pendant cette session ?", "rowTitle"))
+        texts.addWidget(label("Facultatif. Si vous vous sentiez somnolent alors que le score "
+                              "restait bas, Fatigue Guard deviendra plus attentif pour vous.",
+                              "small", wrap=True))
+        head.addLayout(texts, 1)
+        skip = icon_button("close", "Passer", object_name="ghost")
+        skip.clicked.connect(self.hide)
+        head.addWidget(skip, 0, Qt.AlignTop)
+        lay.addLayout(head)
+        row = QtWidgets.QHBoxLayout()
+        row.setSpacing(8)
+        for value, text in KSS_CHOICES:
+            btn = QtWidgets.QPushButton(text)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setAccessibleName(f"{text} ({value} sur 9)")
+            btn.clicked.connect(lambda _=False, v=value: self._answer(v))
+            row.addWidget(btn)
+        row.addStretch(1)
+        lay.addLayout(row)
+        self.hide()
+
+    def _answer(self, value: int) -> None:
+        self.hide()
+        self.answered.emit(value)
+
+
 # =================================================================== Accueil
 class HomePage(Page):
     toggle_clicked = QtCore.Signal()
@@ -152,6 +199,8 @@ class HomePage(Page):
         self.root.addWidget(self.quality_banner)
         self._quality_code = ""
         self._quality_hidden: set[str] = set()
+        self.report = SelfReport()
+        self.root.addWidget(self.report)
 
         left, right = columns(self.root, 3, 2)
 
@@ -343,8 +392,8 @@ class HomePage(Page):
         self.video_btn.setIcon(glyph_icon("eye_off" if on else "eye", MUTED, 16))
         self.video_btn.setToolTip("Masquer la vidéo (mode discret)" if on else "Afficher la vidéo")
 
-    def add_alert(self, stamp: str, message: str, level: str) -> None:
-        self.feed.add(stamp, message, LEVEL_COLORS.get(level, ACCENT))
+    def add_alert(self, stamp: str, message: str, level: str, key: int | None = None) -> None:
+        self.feed.add(stamp, message, LEVEL_COLORS.get(level, ACCENT), key)
 
     def set_quality(self, issue) -> None:
         """Affiche (ou retire) le problème d'image en cours ; None = image correcte."""
@@ -447,8 +496,8 @@ class DetailsPage(Page):
         self.t_fatigue.set(f"{snap.fatigue:.0f}", score_color(100 - snap.fatigue))
         self.t_session.set(fmt_duration(snap.session_s))
 
-    def add_alert(self, stamp: str, message: str, level: str) -> None:
-        self.feed.add(stamp, message, LEVEL_COLORS.get(level, ACCENT))
+    def add_alert(self, stamp: str, message: str, level: str, key: int | None = None) -> None:
+        self.feed.add(stamp, message, LEVEL_COLORS.get(level, ACCENT), key)
 
 
 # =================================================================== Historique
@@ -645,6 +694,7 @@ class SettingsPage(Page):
     test_alarm = QtCore.Signal()
     autostart_changed = QtCore.Signal(bool)
     wizard_requested = QtCore.Signal()
+    forget_requested = QtCore.Signal()
 
     def __init__(self, autostart_supported: bool, parent=None):
         super().__init__("Réglages", "Enregistrés automatiquement.", parent)
@@ -711,6 +761,25 @@ class SettingsPage(Page):
         self.pause = self._combo(sec, "pause_min", "Durée d'une pause",
                                  "La surveillance reprend seule à la fin de la pause.",
                                  [(f"{m} min", m) for m in PAUSE_CHOICES])
+
+        # ---- apprentissage
+        sec = self._section(col, "Apprentissage", "lightbulb")
+        self.learn = self._toggle(
+            sec, "learn_feedback", "Apprendre de mes retours",
+            "Sous chaque alerte, « Fausse alerte » ou « C'était juste ». Après quelques retours, "
+            "les seuils de distraction s'ajustent à vous, dans des limites strictes. Les alarmes "
+            "d'endormissement ne sont jamais assouplies ; les profils Conduite et Examen ne "
+            "changent jamais. Tout reste sur ce PC.")
+        sec.body.addWidget(Separator())
+        self.learned = label("", "small", wrap=True)
+        self.learned.setTextFormat(Qt.PlainText)
+        forget = QtWidgets.QPushButton("Oublier mes retours")
+        forget.setCursor(Qt.PointingHandCursor)
+        forget.clicked.connect(self._confirm_forget)
+        self._row(sec, "Ce que Fatigue Guard a appris", "", forget)
+        sec.body.addWidget(self.learned)
+        sec.body.addSpacing(6)
+        self.set_learning([])
 
         # ---- affichage
         sec = self._section(col, "Affichage et confidentialité", "shield")
@@ -802,6 +871,19 @@ class SettingsPage(Page):
         if not self._loading:
             self.autostart_changed.emit(on)
 
+    def _confirm_forget(self) -> None:
+        answer = QtWidgets.QMessageBox.question(
+            self, "Oublier mes retours",
+            "Effacer tous vos retours sur les alertes et vos ressentis de fin de session ?\n"
+            "Les seuils reviendront aux réglages d'usine. L'historique des sessions est conservé.")
+        if answer == QtWidgets.QMessageBox.Yes:
+            self.forget_requested.emit()
+
+    def set_learning(self, lines: list[str]) -> None:
+        """Résumé de ce qui a été appris, une ligne par réglage."""
+        self.learned.setText("\n".join(f"• {line}" for line in lines) if lines else
+                             "Rien pour l'instant : vos retours sur les alertes apparaîtront ici.")
+
     # ------------------------------------------------------------ données
     def load(self, s: Settings, autostart_on: bool) -> None:
         self._loading = True
@@ -811,6 +893,7 @@ class SettingsPage(Page):
             self.camera.setCurrentIndex(max(0, self.camera.findData(s.camera)))
             self.start_on_launch.setChecked(s.start_on_launch)
             self.detect_phone.setChecked(s.detect_phone)
+            self.learn.setChecked(s.learn_feedback)
             self.sound.setChecked(s.sound)
             self.volume.setCurrentIndex(max(0, self.volume.findData(s.volume)))
             self.fullscreen.setChecked(s.fullscreen_alarm)

@@ -128,6 +128,10 @@ class Engine:
         self.use_phone = use_phone     # modifiable en cours de route (réglages)
         self.phone_error = ""
         self.use_hands = use_hands     # main devant la bouche (bâillement caché)
+        # Ajustements appris de vos retours, par profil (learning/tuning.py).
+        self.tunings: dict[str, dict[str, float]] = {}
+        self.last_session_id: int | None = None    # dernière session enregistrée
+        self.last_session_s = 0.0                  # et sa durée
         self.on_update = on_update
         self.on_error = on_error
         self.on_status = on_status
@@ -166,6 +170,13 @@ class Engine:
 
     def recalibrate(self) -> None:
         self._recalibrate.set()
+
+    def set_tunings(self, tunings: dict[str, dict[str, float]]) -> None:
+        """Nouveaux ajustements appris ; pris en compte tout de suite."""
+        self.tunings = tunings
+        analyzer = self.analyzer
+        if analyzer is not None:
+            analyzer.tuning = dict(tunings.get(analyzer.profile.key, {}))
 
     def status(self) -> dict:
         """État pour le serveur local."""
@@ -217,7 +228,8 @@ class Engine:
                     "ne l'utilise et que l'accès est autorisé dans Paramètres > Confidentialité."
                 )
 
-            analyzer = FatigueAnalyzer(self.profile)
+            analyzer = FatigueAnalyzer(self.profile, self.tunings.get(self.profile.key))
+            self.analyzer = analyzer
             self.quality.reset()
             if self.record:
                 recorder = SessionRecorder(self.profile.key)
@@ -246,7 +258,9 @@ class Engine:
                             recorder.close(analyzer, now - t_start)
                         self.profile = self._new_profile
                         self._new_profile = None
-                        analyzer = FatigueAnalyzer(self.profile)
+                        analyzer = FatigueAnalyzer(self.profile,
+                                                   self.tunings.get(self.profile.key))
+                        self.analyzer = analyzer
                         recorder = SessionRecorder(self.profile.key) if self.record else None
                         t_start = now
                 if self._recalibrate.is_set():
@@ -328,7 +342,9 @@ class Engine:
             phones.close()
             hands.close()
             if recorder and analyzer:
-                recorder.close(analyzer, time.monotonic() - t_start)
+                self.last_session_s = time.monotonic() - t_start
+                recorder.close(analyzer, self.last_session_s)
+                self.last_session_id = recorder.last_session_id
             if cap is not None:
                 cap.release()
             if detector is not None:

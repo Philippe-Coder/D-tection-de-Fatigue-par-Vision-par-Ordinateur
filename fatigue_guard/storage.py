@@ -1,6 +1,7 @@
 """Historique local des sessions (SQLite). Aucune image n'est jamais enregistrée."""
 from __future__ import annotations
 
+import json
 import sqlite3
 import time
 from contextlib import closing
@@ -33,7 +34,25 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_started ON sessions(started);
 CREATE INDEX IF NOT EXISTS idx_events_t ON events(t);
+-- Vos retours sur les alertes : seulement des chiffres, jamais d'image.
+CREATE TABLE IF NOT EXISTS feedback (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    t REAL NOT NULL,
+    profile TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    level TEXT NOT NULL,
+    verdict TEXT NOT NULL CHECK (verdict IN ('true', 'false')),
+    data TEXT NOT NULL DEFAULT '{}'
+);
+-- Ressenti en fin de session (échelle de Karolinska, 1 à 9).
+CREATE TABLE IF NOT EXISTS self_reports (
+    session_id INTEGER PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    t REAL NOT NULL,
+    kss INTEGER NOT NULL CHECK (kss BETWEEN 1 AND 9)
+);
 """
+# Colonnes ajoutées après coup aux bases existantes.
+MIGRATIONS = (("sessions", "max_fatigue", "REAL"),)
 
 
 def _connect(path=None) -> sqlite3.Connection:
@@ -43,6 +62,10 @@ def _connect(path=None) -> sqlite3.Connection:
     conn = sqlite3.connect(str(path), timeout=5)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
+    for table, column, kind in MIGRATIONS:
+        names = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+        if column not in names:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
     return conn
 
 
@@ -52,6 +75,7 @@ class SessionRecorder:
     def __init__(self, profile: str, path=None):
         self.path = path
         self.session_id: int | None = None
+        self.last_session_id: int | None = None   # session enregistrée à la fermeture
         try:
             with closing(_connect(path)) as conn, conn:
                 cur = conn.execute("INSERT INTO sessions (started, profile) VALUES (?, ?)",
@@ -84,15 +108,80 @@ class SessionRecorder:
                 else:
                     conn.execute(
                         """UPDATE sessions SET ended=?, duration_s=?, present_s=?, distracted_s=?,
-                           avg_vigilance=?, min_vigilance=?, blinks=?, yawns=?, alarms=?
-                           WHERE id=?""",
+                           avg_vigilance=?, min_vigilance=?, blinks=?, yawns=?, alarms=?,
+                           max_fatigue=? WHERE id=?""",
                         (time.time(), duration_s, analyzer.present_s, analyzer.distracted_s,
                          analyzer.mean_vigilance, analyzer.min_vigilance, analyzer.total_blinks,
-                         analyzer.total_yawns, analyzer.total_alarms, self.session_id),
+                         analyzer.total_yawns, analyzer.total_alarms,
+                         getattr(analyzer, "max_fatigue", None), self.session_id),
                     )
+                    self.last_session_id = self.session_id
         except sqlite3.Error:
             pass
         self.session_id = None
+
+
+# ------------------------------------------------------------------ apprentissage
+def add_feedback(profile: str, kind: str, level: str, verdict: bool, data: dict | None = None,
+                 path=None) -> bool:
+    try:
+        with closing(_connect(path)) as conn, conn:
+            conn.execute(
+                "INSERT INTO feedback (t, profile, kind, level, verdict, data) VALUES (?,?,?,?,?,?)",
+                (time.time(), profile, kind, level, "true" if verdict else "false",
+                 json.dumps(data or {})))
+        return True
+    except sqlite3.Error:
+        return False
+
+
+def feedback_records(path=None) -> list[dict]:
+    try:
+        with closing(_connect(path)) as conn:
+            rows = conn.execute("SELECT * FROM feedback ORDER BY t").fetchall()
+    except sqlite3.Error:
+        return []
+    out = []
+    for r in rows:
+        d = dict(r)
+        try:
+            d["data"] = json.loads(d["data"] or "{}")
+        except ValueError:
+            d["data"] = {}
+        out.append(d)
+    return out
+
+
+def add_self_report(session_id: int, kss: int, path=None) -> bool:
+    try:
+        with closing(_connect(path)) as conn, conn:
+            conn.execute("INSERT OR REPLACE INTO self_reports (session_id, t, kss) VALUES (?,?,?)",
+                         (session_id, time.time(), int(kss)))
+        return True
+    except sqlite3.Error:
+        return False
+
+
+def self_reports(path=None) -> list[dict]:
+    """Ressentis déclarés, avec la fatigue maximale mesurée pendant la session."""
+    try:
+        with closing(_connect(path)) as conn:
+            rows = conn.execute(
+                "SELECT r.session_id, r.kss, s.max_fatigue, s.profile FROM self_reports r "
+                "JOIN sessions s ON s.id = r.session_id ORDER BY r.t").fetchall()
+            return [dict(r) for r in rows]
+    except sqlite3.Error:
+        return []
+
+
+def clear_learning(path=None) -> None:
+    """Oublie tous les retours et ressentis (l'historique des sessions est conservé)."""
+    try:
+        with closing(_connect(path)) as conn, conn:
+            conn.execute("DELETE FROM feedback")
+            conn.execute("DELETE FROM self_reports")
+    except sqlite3.Error:
+        pass
 
 
 def recent_sessions(limit: int = 20, path=None) -> list[dict]:

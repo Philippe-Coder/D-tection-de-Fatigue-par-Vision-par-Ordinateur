@@ -50,6 +50,20 @@ Ces signaux sont combinés en un **score de vigilance de 0 à 100** et un état 
 
 La détection du téléphone se coupe dans **Réglages → Surveillance** (ou avec `--no-phone`). Elle utilise le modèle EfficientDet-Lite0 de MediaPipe, entraîné sur COCO, dont on ne garde que la classe « téléphone portable ». Elle tourne trois fois par seconde dans un fil séparé (environ 35 ms par image sur un processeur), sans ralentir l'analyse des yeux. Comme le visage, l'image est analysée en mémoire puis oubliée.
 
+### Apprendre de vos retours
+
+Sous chaque alerte, deux liens : **Fausse alerte** et **C'était juste**. Après quelques réponses, Fatigue Guard ajuste ses seuils de distraction à votre façon de travailler. Tout se passe sur votre PC : rien n'est envoyé, aucune image n'est gardée.
+
+- **Ce qui s'ajuste**, pour chaque profil séparément : l'angle de tête et le décalage du regard à partir desquels le regard est jugé « détourné », l'angle de « tête baissée », les délais avant les alertes « téléphone » et « visage absent », et le niveau d'ouverture de la bouche qui compte comme bâillement.
+- **Comment** : chaque alerte garde les mesures du moment, par exemple l'angle de la tête. Pour les angles, une régression logistique à une variable estime l'angle à partir duquel vos alertes sont « justes ». Deux observations fictives représentent le réglage d'usine, si bien qu'avec peu de réponses on reste près de lui. Pour les délais, c'est la part de fausses alertes, estimée prudemment, qui allonge le délai.
+- **Garde-fous** :
+  - rien ne bouge avant 5 réponses pour un même réglage ;
+  - un seuil peut seulement s'assouplir, et jamais au-delà d'une limite fixe (+35 % au plus pour un angle, délai doublé au plus) ;
+  - les alarmes d'endormissement (micro-sommeil, hochements, somnolence) ne sont **jamais** assouplies : « Ce n'était pas un endormissement » est noté, mais ne change rien ;
+  - les profils **Conduite** et **Examen** sont verrouillés.
+- **Ressenti en fin de session** : après au moins 10 minutes de surveillance, l'accueil demande, facultativement, comment vous vous sentiez. Il s'agit de l'échelle de somnolence de Karolinska. Si vous vous êtes dit somnolent au moins 3 fois alors que le score de fatigue restait bas, le score devient plus sensible pour vous (×1,3 au plus). Se dire en forme ne le rend jamais moins sensible.
+- **Voir et oublier** : **Réglages → Apprentissage** liste ce qui a été appris (« Regard détourné (tête tournée) (bureau) : 28° → 34.2° · 8 retours (6 fausses) »). Le bouton **Oublier mes retours** efface tout. En ligne de commande : `fatigue-guard learn` et `fatigue-guard learn reset`. Les retours sont dans `~/.fatigue_guard/history.db` (tables `feedback` et `self_reports`).
+
 > **Conduite** : Fatigue Guard est une aide, pas un dispositif de sécurité homologué. Au moindre signe de somnolence, arrêtez-vous.
 >
 > **Examen** : n'utilisez ce profil qu'avec l'accord de la personne surveillée.
@@ -104,6 +118,7 @@ fatigue-guard run --profile etude          # dans le terminal, sans fenêtre
 fatigue-guard evaluate                     # test guidé posture par posture (2 min)
 fatigue-guard stats                        # historique des sessions
 fatigue-guard profiles                     # liste des profils
+fatigue-guard learn                        # ce qui a été appris de vos retours (reset : oublier)
 fatigue-guard selftest                     # vérifie l'installation, sans caméra
 fatigue-guard quit                         # ferme l'application ouverte
 ```
@@ -235,7 +250,10 @@ fatigue_guard/
 ├── objects.py     téléphone (Object Detector, EfficientDet-Lite0) et main devant la bouche (Hand Landmarker)
 ├── alerts.py      sons d'alerte (volume, boucle d'alarme)
 ├── settings.py    réglages de l'utilisateur (JSON)
-├── storage.py     historique SQLite, bilans par jour et par heure
+├── storage.py     historique SQLite, bilans par jour et par heure, retours et ressentis
+├── learning/      apprentissage local par vos retours
+│   ├── feedback.py  régression logistique et garde-fous, gain de fatigue (ressenti KSS)
+│   └── tuning.py    ajustements par profil, résumé lisible
 ├── server.py      serveur d'état local pour les extensions
 ├── ui/            tableau de bord PySide6
 │   ├── theme.py     palette, feuille de style, icônes Fluent
@@ -302,7 +320,7 @@ Les tests simulent des scénarios complets (clignements normaux, micro-sommeil, 
 
 ## Vie privée
 
-Les images de la webcam sont analysées en mémoire puis jetées. Seuls des chiffres (durée de session, score, nombre d'alertes) sont conservés, dans `~/.fatigue_guard/history.db`.
+Les images de la webcam sont analysées en mémoire puis jetées. Seuls des chiffres (durée de session, score, nombre d'alertes, et vos retours sur les alertes avec les angles mesurés à ce moment) sont conservés, dans `~/.fatigue_guard/history.db`.
 
 ## Licence
 

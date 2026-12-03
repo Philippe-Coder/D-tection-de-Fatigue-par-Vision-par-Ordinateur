@@ -28,6 +28,7 @@ class AlarmOverlay(QtWidgets.QWidget):
 
     acknowledged = QtCore.Signal()
     pause_requested = QtCore.Signal()
+    false_alarm = QtCore.Signal()   # « Ce n'était pas un endormissement » (noté, rien n'est assoupli)
 
     def __init__(self, parent=None):
         super().__init__(parent, Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
@@ -91,6 +92,16 @@ class AlarmOverlay(QtWidgets.QWidget):
             " QPushButton:hover { background: rgba(255,255,255,0.08); }")
         self.pause_btn.clicked.connect(self._pause)
         lay.addWidget(self.pause_btn)
+        self.false_btn = QtWidgets.QPushButton("Ce n'était pas un endormissement")
+        self.false_btn.setCursor(Qt.PointingHandCursor)
+        self.false_btn.setStyleSheet(
+            f"QPushButton {{ background: transparent; color: {ALARM_MUTED}; border: none;"
+            " font-size: 12px; text-decoration: underline; padding: 2px; }"
+            " QPushButton:hover { color: #FFFFFF; }"
+            " QPushButton:focus { color: #FFFFFF; }")
+        self.false_btn.clicked.connect(self._false_alarm)
+        self.false_btn.hide()
+        lay.addWidget(self.false_btn, 0, Qt.AlignHCenter)
         hint = label("Entrée ou Espace : je suis réveillé")
         hint.setAlignment(Qt.AlignCenter)
         hint.setStyleSheet(f"font-size: 12px; color: {ALARM_FAINT};")
@@ -107,8 +118,10 @@ class AlarmOverlay(QtWidgets.QWidget):
         self._timer.timeout.connect(self._tick)
 
     # ----------------------------------------------------------------- API
-    def raise_alarm(self, message: str, *, sound_on: bool, volume: str, pause_min: int) -> None:
+    def raise_alarm(self, message: str, *, sound_on: bool, volume: str, pause_min: int,
+                    ask_feedback: bool = False) -> None:
         self.message.setText(message)
+        self.false_btn.setVisible(ask_feedback)
         self.pause_btn.setText(f"Je fais une pause ({pause_min} min)")
         if self.isVisible():
             return
@@ -141,6 +154,12 @@ class AlarmOverlay(QtWidgets.QWidget):
         self.dismiss()
         self.pause_requested.emit()
 
+    def _false_alarm(self) -> None:
+        # Vaut acquittement : l'alarme s'arrête comme avec « Je suis réveillé ».
+        self.dismiss()
+        self.acknowledged.emit()
+        self.false_alarm.emit()
+
     def _tick(self) -> None:
         elapsed = time.monotonic() - self._since
         self.elapsed.setText(f"Alarme depuis {elapsed:.0f} s")
@@ -165,12 +184,12 @@ class AlarmOverlay(QtWidgets.QWidget):
         p = QtGui.QPainter(self)
         speed = 9 if self._escalated else 5
         pulse = 0.5 + 0.5 * math.sin(time.monotonic() * speed)
-        p.fillRect(self.rect(), qcolor(6, 4, 8, 215))
+        p.fillRect(self.rect(), QtGui.QColor(6, 4, 8, 215))
         red = qcolor(ALARM_RED)
         red.setAlphaF(0.20 + 0.25 * pulse)
         grad = QtGui.QRadialGradient(QtCore.QPointF(self.rect().center()),
                                      max(self.width(), self.height()) * 0.7)
-        grad.setColorAt(0.0, qcolor(0, 0, 0, 0))
+        grad.setColorAt(0.0, QtGui.QColor(0, 0, 0, 0))
         grad.setColorAt(1.0, red)
         p.fillRect(self.rect(), grad)
         p.end()

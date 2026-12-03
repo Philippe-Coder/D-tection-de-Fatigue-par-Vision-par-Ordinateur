@@ -14,10 +14,13 @@ from PySide6.QtCore import Qt
 from .. import __version__
 from .. import autostart as startup
 from .. import settings as store
+from .. import storage
 from ..analyzer import ABSENT, ATTENTIF, CALIBRATION, DISTRAIT, FATIGUE, SOMNOLENT
 from ..config import APP_NAME, DEFAULT_PORT, PROFILES
 from ..engine import Engine
 from ..features import FACE_OVAL, LEFT_EYE_LOOP, LIPS_LOOP, RIGHT_EYE_LOOP
+from ..learning.tuning import all_tunings
+from ..learning.tuning import describe as describe_learning
 from ..server import StatusServer
 from .onboarding import Onboarding
 from .overlays import AlarmOverlay, BreakDialog, MiniWindow
@@ -27,6 +30,9 @@ from .theme import (ACCENT, DANGER, MUTED, STATE_COLORS, VIOLET, WARN, apply_the
 from .widgets import fmt_duration, label
 
 SLEEP_KINDS = ("microsleep", "sleep_posture", "sleep_lost", "drowsy", "nodding")
+NO_FEEDBACK_KINDS = ("break",)          # rappels, pas des détections : rien à juger
+REPORT_MIN_SESSION_S = 600              # ressenti demandé après 10 min de surveillance
+FEEDBACK_KEPT = 200                     # alertes encore « jugeables » gardées en mémoire
 NOTIFY_MIN_LEVEL = {"toutes": 0, "importantes": 1, "alarmes": 2}
 LEVEL_RANK = {"info": 0, "warn": 1, "alarm": 2}
 
@@ -112,6 +118,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self._video_placeholder = False
         self._last_tray_kind = ""
         self._port = port if port != DEFAULT_PORT else None
+        # Retours sur les alertes : clé affichée -> (alerte, profil au moment de l'alerte).
+        self._feedback_seq = 0
+        self._feedback_items: dict[int, tuple] = {}
+        self._alarm_key: int | None = None
+        self._report_session: int | None = None
 
         s = self.settings
         self.engine = Engine(s.profile, s.camera, sound_enabled=s.sound and sound_allowed,
@@ -120,6 +131,8 @@ class MainWindow(QtWidgets.QMainWindow):
                              on_error=self.engine_error.emit,
                              on_status=self.engine_status.emit)
         self.engine.volume = s.volume
+        if s.learn_feedback:
+            self.engine.set_tunings(all_tunings())
         self.frame_ready.connect(self._consume, Qt.QueuedConnection)
         self.engine_error.connect(self._on_error)
         self.engine_status.connect(self._on_status)
@@ -129,6 +142,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._build_tray()
         self.alarm = AlarmOverlay()
         self.alarm.pause_requested.connect(lambda: self.pause())
+        self.alarm.false_alarm.connect(self._alarm_was_false)
         self.mini = MiniWindow()
         self.mini.open_requested.connect(self.show_window)
         self.mini.toggle_requested.connect(self.toggle)
@@ -237,6 +251,11 @@ class MainWindow(QtWidgets.QMainWindow):
         sp.autostart_changed.connect(self._set_autostart)
         sp.test_alarm.connect(self._test_alarm)
         sp.wizard_requested.connect(self.run_wizard)
+        sp.forget_requested.connect(self._forget_learning)
+        self.home.feed.feedback.connect(self._on_feedback)
+        self.details.feed.feedback.connect(self._on_feedback)
+        self.home.report.answered.connect(self._on_self_report)
+        self._refresh_learning()
 
     def _test_alarm(self) -> None:
         self._raise_alarm("Ceci est un test : voici ce qui s'affichera si vous vous endormez.")
@@ -339,6 +358,10 @@ class MainWindow(QtWidgets.QMainWindow):
             self.engine.volume = value
         elif key == "detect_phone":
             self.engine.use_phone = value
+        elif key == "learn_feedback":
+            self._refresh_learning()
+            if not value:
+                self.home.report.hide()
         elif key == "show_video":
             self.home.set_video_visible(value)
             self._video_placeholder = False
@@ -410,6 +433,8 @@ class MainWindow(QtWidgets.QMainWindow):
         if self._starting():
             return
         self.engine.camera = self.settings.camera
+        self.home.report.hide()          # la question portait sur la session précédente
+        self._report_session = None
         self.details.reset()
         self.home.reset_quality()
         self._quality_notified.clear()
@@ -440,6 +465,52 @@ class MainWindow(QtWidgets.QMainWindow):
         with self._pending_lock:
             self._pending = None
         self._set_running_ui(False)
+        self._offer_self_report()
+
+    def _offer_self_report(self) -> None:
+        """Après une vraie session, demande (facultatif) comment on se sentait."""
+        sid, self.engine.last_session_id = self.engine.last_session_id, None
+        if (sid is not None and self.settings.learn_feedback
+                and self.engine.last_session_s >= REPORT_MIN_SESSION_S):
+            self._report_session = sid
+            self.home.report.show()
+
+    def _on_self_report(self, kss: int) -> None:
+        if self._report_session is None:
+            return
+        storage.add_self_report(self._report_session, kss)
+        self._report_session = None
+        self._refresh_learning()
+
+    # ======================================================== apprentissage
+    def _refresh_learning(self) -> None:
+        """Recalcule les ajustements appris et les applique au moteur."""
+        on = self.settings.learn_feedback
+        self.engine.set_tunings(all_tunings() if on else {})
+        self.settings_page.set_learning(describe_learning() if on else [])
+
+    def _on_feedback(self, key: int, verdict: bool) -> None:
+        item = self._feedback_items.pop(key, None)
+        if item is None:
+            return
+        alert, profile_key = item
+        storage.add_feedback(profile_key, alert.kind, alert.level, verdict, alert.data)
+        before = self.engine.tunings.get(profile_key, {})
+        self._refresh_learning()
+        changed = self.engine.tunings.get(profile_key, {}) != before
+        text = ("Noté : Fatigue Guard s'ajuste" if changed and not verdict
+                else "Noté, merci" if verdict else "Noté")
+        self.home.feed.mark(key, text)
+        self.details.feed.mark(key, text)
+
+    def _alarm_was_false(self) -> None:
+        key, self._alarm_key = self._alarm_key, None
+        if key is not None:
+            self._on_feedback(key, False)
+
+    def _forget_learning(self) -> None:
+        storage.clear_learning()
+        self._refresh_learning()
 
     def eye_break(self) -> None:
         BreakDialog(self if self.isVisible() else None).exec()
@@ -589,8 +660,15 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _add_alert(self, alert) -> None:
         stamp = datetime.now().strftime("%H:%M:%S")
-        self.home.add_alert(stamp, alert.message, alert.level)
-        self.details.add_alert(stamp, alert.message, alert.level)
+        key = None
+        if self.settings.learn_feedback and alert.kind not in NO_FEEDBACK_KINDS:
+            self._feedback_seq += 1
+            key = self._feedback_seq
+            self._feedback_items[key] = (alert, self.engine.profile.key)
+            while len(self._feedback_items) > FEEDBACK_KEPT:
+                self._feedback_items.pop(next(iter(self._feedback_items)))
+        self.home.add_alert(stamp, alert.message, alert.level, key)
+        self.details.add_alert(stamp, alert.message, alert.level, key)
 
         if alert.kind == "break":
             self.home.banner.show_message(alert.message, "coffee", ACCENT,
@@ -598,7 +676,9 @@ class MainWindow(QtWidgets.QMainWindow):
         overlay = False
         if alert.level == "alarm":
             if alert.kind in SLEEP_KINDS and self.settings.fullscreen_alarm:
-                self._raise_alarm(alert.message)
+                if not self.alarm.isVisible():
+                    self._alarm_key = key
+                self._raise_alarm(alert.message, ask_feedback=self._alarm_key is not None)
                 overlay = True
             else:
                 self.home.video.flash_alarm("ATTENTION !")
@@ -613,9 +693,10 @@ class MainWindow(QtWidgets.QMainWindow):
             self._last_tray_kind = alert.kind
             self.tray.showMessage(APP_NAME, alert.message, icon, 6000)
 
-    def _raise_alarm(self, message: str) -> None:
+    def _raise_alarm(self, message: str, ask_feedback: bool = False) -> None:
         self.alarm.raise_alarm(message, sound_on=self.settings.sound and self._sound_allowed,
-                               volume=self.settings.volume, pause_min=self.settings.pause_min)
+                               volume=self.settings.volume, pause_min=self.settings.pause_min,
+                               ask_feedback=ask_feedback)
 
     def _banner_action(self) -> None:
         self.eye_break()
