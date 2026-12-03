@@ -3,9 +3,15 @@
 Le modèle est entraîné par `fatigue-guard train` puis exporté en ONNX. S'il est
 absent, l'application fonctionne avec les seules mesures MediaPipe. L'inférence
 passe par OpenCV DNN : aucune dépendance lourde à l'exécution.
+
+Le modèle a deux sorties : `logits` (ouvert, fermé) et `features`, les 128
+caractéristiques qui précèdent la dernière couche. Un modèle des yeux personnel
+(learning/eyes.py, niveau 3) peut remplacer cette dernière couche par une
+couche apprise sur vos propres yeux.
 """
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 import cv2
@@ -16,6 +22,9 @@ from .features import eye_frames
 
 INPUT_SIZE = 32
 MODEL_NAME = "eye_state.onnx"
+LOGITS = "logits"
+FEATURES = "features"
+FEATURE_SIZE = 128
 
 
 def find_model() -> Path | None:
@@ -24,6 +33,11 @@ def find_model() -> Path | None:
         if path.exists():
             return path
     return None
+
+
+def model_id(path: Path) -> str:
+    """Empreinte courte du modèle : une tête personnelle ne vaut que pour lui."""
+    return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
 
 
 def preprocess(gray: np.ndarray) -> np.ndarray:
@@ -56,27 +70,63 @@ def aligned_eye_crops(frame_bgr: np.ndarray, landmarks: np.ndarray, size: int = 
     return crops
 
 
+def eye_images(frame_bgr: np.ndarray, landmarks: np.ndarray) -> list[np.ndarray]:
+    """Yeux en 32×32 niveaux de gris (uint8), tels qu'ils entrent dans le CNN."""
+    return [cv2.resize(c, (INPUT_SIZE, INPUT_SIZE), interpolation=cv2.INTER_AREA)
+            for c in aligned_eye_crops(frame_bgr, landmarks)]
+
+
+def softmax_closed(logits: np.ndarray) -> np.ndarray:
+    e = np.exp(logits - logits.max(axis=1, keepdims=True))
+    return e[:, 1] / e.sum(axis=1)
+
+
 class EyeStateCNN:
     def __init__(self, path: Path):
         self.net = cv2.dnn.readNetFromONNX(str(path))
         self.path = path
+        self.has_features = FEATURES in self.net.getUnconnectedOutLayersNames()
+        self.head = None          # tête personnelle (learning/eyes.PersonalHead)
+
+    @property
+    def personal(self) -> bool:
+        return self.head is not None
 
     @classmethod
-    def load(cls) -> "EyeStateCNN | None":
+    def load(cls, personal: bool = True) -> "EyeStateCNN | None":
+        """Charge le CNN, et la tête personnelle si elle existe et vaut pour ce modèle."""
         path = find_model()
         if path is None:
             return None
         try:
-            return cls(path)
+            cnn = cls(path)
         except cv2.error:
             return None
+        if personal and cnn.has_features:
+            from .learning.eyes import load_head
+
+            cnn.head = load_head(model_id(path))
+        return cnn
+
+    def infer(self, batch: np.ndarray) -> tuple[np.ndarray, np.ndarray | None]:
+        """`batch` (N, 1, 32, 32) -> logits (N, 2) et caractéristiques (N, 128) ou None."""
+        self.net.setInput(batch.astype(np.float32))
+        if self.has_features:
+            logits, feats = self.net.forward([LOGITS, FEATURES])
+            return logits.reshape(len(batch), -1), feats.reshape(len(batch), -1)
+        return self.net.forward().reshape(len(batch), -1), None
+
+    def closed_probabilities(self, images: list[np.ndarray]) -> np.ndarray:
+        """Probabilité « fermé » de chaque image 32×32 (modèle personnel s'il est adopté)."""
+        batch = np.stack([preprocess(i) for i in images])
+        logits, feats = self.infer(batch)
+        if self.head is not None and feats is not None:
+            return self.head.predict(feats, logits)
+        return softmax_closed(logits)
 
     def closed_probability(self, frame_bgr: np.ndarray, landmarks: np.ndarray) -> float | None:
         """Probabilité moyenne (0..1) que les yeux soient fermés."""
-        crops = [preprocess(c) for c in aligned_eye_crops(frame_bgr, landmarks)]
-        if not crops:
+        images = eye_images(frame_bgr, landmarks)
+        if not images:
             return None
-        self.net.setInput(np.stack(crops))
-        logits = self.net.forward().reshape(len(crops), -1)  # colonnes : [ouvert, fermé]
-        e = np.exp(logits - logits.max(axis=1, keepdims=True))
-        return float((e[:, 1] / e.sum(axis=1)).mean())
+        return float(self.closed_probabilities(images).mean())

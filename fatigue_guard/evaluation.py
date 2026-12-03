@@ -3,8 +3,10 @@
 `fatigue-guard evaluate` vous demande de prendre une série de poses (yeux
 fermés, tête en arrière, tête sur l'épaule…) et enregistre les MESURES
 (angles, ouverture des yeux, alertes) dans un fichier CSV. Aucune image
-n'est enregistrée. Le tableau final montre ce qui est détecté et ce qui est
-manqué, et le fichier sert à régler les seuils sur des données réelles.
+n'est enregistrée, sauf si vous ajoutez `--collect-eyes` : de petites images
+de vos yeux sont alors gardées sur ce PC pour apprendre votre modèle des yeux
+personnel (learning/eyes.py). Le tableau final montre ce qui est détecté et
+ce qui est manqué, et le fichier sert à régler les seuils sur des données réelles.
 """
 from __future__ import annotations
 
@@ -63,6 +65,19 @@ STEPS = [
     Step("lunettes", "Lunettes de soleil", "Mettez des LUNETTES DE SOLEIL (si vous n'en avez "
          "pas, restez simplement face à l'écran)", ("eyes_hidden",), optional=True),
 ]
+
+# Collecte des yeux (--collect-eyes) : la consigne donne l'étiquette. Les poses
+# où l'état des yeux est ambigu (bâillement : yeux plissés ; lunettes : yeux
+# invisibles) ne sont pas collectées.
+NO_EYE_LABEL = ("baillement", "baillement_cache", "lunettes")
+
+
+def eye_label(step: Step) -> bool | None:
+    """True = yeux fermés, False = ouverts, None = pose non collectée."""
+    if step.key in NO_EYE_LABEL:
+        return None
+    return step.eyes_closed
+
 
 FIELDS = ["t", "step", "phase", "face", "eye_mediapipe", "eye_cnn", "eye_fused", "ear", "ear3d",
           "mouth", "pitch_raw", "yaw_raw", "roll_raw", "pitch", "yaw", "roll", "gaze_h",
@@ -123,16 +138,27 @@ def summarize(rows: list[dict]) -> list[dict]:
     return summary
 
 
-def run(profile: str = "etude", camera: int = 0, use_cnn: bool = True) -> int:
+def run(profile: str = "etude", camera: int = 0, use_cnn: bool = True,
+        collect_eyes: bool = False) -> int:
     from rich.console import Console
 
     from .engine import Engine
+    from .learning import eyes
 
     console = Console()
     rows: list[dict] = []
     errors: list[str] = []
-    current = {"step": "attente", "phase": "idle"}
+    current = {"step": "attente", "phase": "idle", "hold_start": 0.0}
     t0 = time.monotonic()
+    collector = eyes.Collector() if collect_eyes else None
+    labels = {s.key: eye_label(s) for s in STEPS}
+
+    def on_eyes(t, images, eye_mp):
+        label = labels.get(current["step"])
+        if (collector is None or label is None or current["phase"] != "hold"
+                or t - current["hold_start"] < eyes.SKIP_START_S):
+            return
+        collector.add(t, images, label, current["step"], eye_mp)
 
     def on_update(_frame, snap, face):
         s = engine.last_signals if face is not None else {}
@@ -154,11 +180,19 @@ def run(profile: str = "etude", camera: int = 0, use_cnn: bool = True) -> int:
     # Postures forcées (yeux fermés, bâillements) : elles n'ont pas leur place
     # dans le portrait personnel, et le test mesure les réglages d'usine.
     engine.use_portrait = False
+    if collector is not None:
+        engine.on_eyes = on_eyes
 
     console.print("\n[bold]Test guidé de Fatigue Guard[/] — environ 2 minutes.\n"
                   "Pour chaque pose : lisez la consigne, prenez la pose au [bold]bip[/], "
-                  "et gardez-la jusqu'au [bold]double bip[/] (utile quand vos yeux sont fermés).\n"
-                  "Seules des mesures chiffrées sont enregistrées, aucune image.\n")
+                  "et gardez-la jusqu'au [bold]double bip[/] (utile quand vos yeux sont fermés).")
+    if collector is None:
+        console.print("Seules des mesures chiffrées sont enregistrées, aucune image.\n")
+    else:
+        console.print(f"[bold]Collecte des yeux activée[/] : de petites images de vos yeux "
+                      f"(32×32 pixels, niveaux de gris) seront gardées dans {eyes.PERSONAL_DIR}, "
+                      "sur ce PC uniquement, pour apprendre votre modèle des yeux. "
+                      "`fatigue-guard eyes delete` les efface.\n")
     engine.start()
     try:
         with console.status("Démarrage de la caméra…"):
@@ -191,6 +225,7 @@ def run(profile: str = "etude", camera: int = 0, use_cnn: bool = True) -> int:
                     status.update(f"Préparez-vous… {end - time.monotonic():.0f} s")
                     time.sleep(0.1)
             sound.play("info")
+            current["hold_start"] = time.monotonic()
             current["phase"] = "hold"
             end = time.monotonic() + HOLD_S
             with console.status("") as status:
@@ -218,7 +253,40 @@ def run(profile: str = "etude", camera: int = 0, use_cnn: bool = True) -> int:
 
     print_summary(console, summarize(rows))
     console.print(f"Mesures enregistrées dans : [bold]{path}[/]")
+    if collector is not None:
+        finish_collection(console, collector)
     return 0
+
+
+def finish_collection(console, collector, root=None) -> dict | None:
+    """Enregistre les yeux collectés, puis entraîne et valide le modèle personnel."""
+    from .eye_cnn import EyeStateCNN
+    from .learning import eyes
+
+    n_open, n_closed = collector.counts()
+    saved = collector.save(root)
+    if saved is None:
+        console.print("Aucune image d'yeux collectée (visage non détecté ?).")
+        return None
+    console.print(f"Yeux collectés : {n_open} ouverts, {n_closed} fermés → {saved}")
+    cnn = EyeStateCNN.load(personal=False)
+    if cnn is None or not cnn.has_features:
+        console.print("Le CNN des yeux est absent : le modèle personnel ne peut pas être appris.")
+        return None
+    report = eyes.train(cnn, root)
+    print_eye_report(console, report)
+    return report
+
+
+def print_eye_report(console, report: dict) -> None:
+    console.print(f"\n[bold]Modèle des yeux personnel[/] : {report['message']}")
+    if "general" in report:
+        g, p = report["general"], report["personal"]
+        console.print(
+            f"  Images de contrôle : {g['n']} · bonnes réponses : général "
+            f"{g['balanced'] * 100:.1f} %, personnel {p['balanced'] * 100:.1f} % · yeux fermés "
+            f"reconnus : général {g['recall_closed'] * 100:.1f} %, personnel "
+            f"{p['recall_closed'] * 100:.1f} %")
 
 
 def write_csv(path: Path, rows: list[dict]) -> None:

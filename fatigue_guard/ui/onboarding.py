@@ -282,8 +282,8 @@ class Onboarding(QtWidgets.QDialog):
                 ("eye", "Il protège votre attention",
                  "Regard qui décroche, bâillements, fatigue qui s'installe : il vous le signale."),
                 ("shield", "Tout reste chez vous",
-                 "L'analyse se fait sur cet ordinateur. Aucune image n'est enregistrée ni "
-                 "envoyée.")):
+                 "L'analyse se fait sur cet ordinateur. Aucune image n'est envoyée, ni "
+                 "enregistrée sans que vous l'ayez demandé.")):
             row = QtWidgets.QHBoxLayout()
             row.setSpacing(14)
             row.addWidget(IconLabel(icon, 22, ACCENT), 0, Qt.AlignTop)

@@ -1,6 +1,6 @@
 # Fatigue Guard — Détection de fatigue et de distraction par vision par ordinateur
 
-Fatigue Guard surveille votre visage avec la webcam et vous alerte quand vous vous endormez, que vous fatiguez ou que votre attention décroche. Tout le traitement se fait sur votre machine : **aucune image n'est enregistrée ni envoyée**.
+Fatigue Guard surveille votre visage avec la webcam et vous alerte quand vous vous endormez, que vous fatiguez ou que votre attention décroche. Tout le traitement se fait sur votre machine : **aucune image n'est envoyée**, et aucune n'est enregistrée, sauf si vous activez vous-même le modèle des yeux personnel (facultatif, voir plus bas).
 
 - Tableau de bord graphique moderne : accueil centré sur votre état, détails en temps réel, historique, réglages
 - Alarme plein écran en cas d'endormissement, qui sonne jusqu'à ce que vous cliquiez sur « Je suis réveillé »
@@ -79,6 +79,25 @@ La calibration de 5 s du début de session prend vos yeux, votre tête et votre 
 - Le portrait **ne rend jamais la détection d'endormissement moins sensible**. Le test guidé (`fatigue-guard evaluate`) ne l'utilise pas et ne l'enrichit pas.
 - **Voir et oublier** : comme les retours, dans **Réglages → Apprentissage** (interrupteur « Repères personnels », bouton **Tout oublier**) et avec `fatigue-guard learn`. Table `portraits` de `history.db`.
 
+### Modèle des yeux personnel (facultatif)
+
+Le CNN des yeux a appris sur les yeux d'autres personnes. Sur vous, avec votre caméra et votre éclairage, il peut se tromper. Vous pouvez lui apprendre vos yeux. C'est la **seule** fonction qui garde des images, et elle est désactivée tant que vous ne la lancez pas.
+
+```powershell
+fatigue-guard evaluate --collect-eyes   # test guidé (2 min) qui garde de petites images de vos yeux
+fatigue-guard eyes                      # images collectées, modèle adopté ou non
+fatigue-guard eyes train                # réentraîne sur toutes les collectes
+fatigue-guard eyes delete               # efface images et modèle personnel
+```
+
+- **Collecte** : pendant le test guidé, chaque pose dit si vos yeux sont ouverts ou fermés, ce qui étiquette les images automatiquement. Les images font 32×32 pixels, en niveaux de gris, deux yeux tous les dixièmes de seconde. Les poses ambiguës (bâillement, lunettes de soleil) sont écartées, ainsi qu'un clignement pendant une pose « yeux ouverts » ou un œil entrouvert pendant une pose « yeux fermés ». Les images restent dans `~/.fatigue_guard/personnel/` et ne quittent jamais le PC.
+- **Apprentissage** : le réseau n'est pas réentraîné en entier, ce qui demanderait PyTorch. Le CNN général sert d'extracteur : 128 caractéristiques par œil. Une régression logistique, en NumPy, apprend à partir de ces caractéristiques et de l'avis du CNN général, en quelques secondes. Sa force de régularisation est choisie par une validation interne sur les seules images d'apprentissage.
+- **Validation** : des images sont mises de côté pour le contrôle. C'est la collecte la plus récente s'il y en a plusieurs, sinon la fin de chaque pose. Deux images voisines dans le temps se ressemblent trop pour qu'un tirage au hasard soit honnête.
+- **Adoption** : le modèle personnel n'est adopté que s'il obtient au moins 1 point de bonnes réponses de plus que le modèle général sur ces images, **sans jamais reconnaître moins d'yeux fermés**. Sinon, le modèle général reste en place.
+- **Simulation sur des données publiques** (MRL Eye, avec des personnes que le modèle général n'a jamais vues) : sur 5 personnes, le modèle personnel est adopté 2 fois. Les bonnes réponses passent de 85,0 à 88,5 % pour l'une, et de 78,9 à 87,1 % pour l'autre (yeux fermés reconnus : de 61 à 89 %). Il est refusé 3 fois, dont une où il aurait nettement dégradé les résultats.
+- Le modèle personnel ne vaut que pour le CNN avec lequel il a été appris. Si ce CNN change, le modèle général reprend la main.
+- **Effacement** : `fatigue-guard eyes delete`, ou **Réglages → Apprentissage → Supprimer mes images d'yeux**. Quand des images d'yeux sont présentes, la barre latérale l'indique.
+
 > **Conduite** : Fatigue Guard est une aide, pas un dispositif de sécurité homologué. Au moindre signe de somnolence, arrêtez-vous.
 >
 > **Examen** : n'utilisez ce profil qu'avec l'accord de la personne surveillée.
@@ -134,6 +153,7 @@ fatigue-guard evaluate                     # test guidé posture par posture (2 
 fatigue-guard stats                        # historique des sessions
 fatigue-guard profiles                     # liste des profils
 fatigue-guard learn                        # ce qui a été appris de vos retours (reset : oublier)
+fatigue-guard eyes                         # modèle des yeux personnel (train, delete)
 fatigue-guard selftest                     # vérifie l'installation, sans caméra
 fatigue-guard quit                         # ferme l'application ouverte
 ```
@@ -268,6 +288,7 @@ fatigue_guard/
 ├── storage.py     historique SQLite, bilans par jour et par heure, retours et ressentis
 ├── learning/      apprentissage local par vos retours
 │   ├── portrait.py  repères personnels par caméra, appris des moments calmes
+│   ├── eyes.py      modèle des yeux personnel : collecte, régression sur le CNN, validation
 │   ├── feedback.py  régression logistique et garde-fous, gain de fatigue (ressenti KSS)
 │   └── tuning.py    ajustements par profil, résumé lisible
 ├── server.py      serveur d'état local pour les extensions
@@ -336,7 +357,7 @@ Les tests simulent des scénarios complets (clignements normaux, micro-sommeil, 
 
 ## Vie privée
 
-Les images de la webcam sont analysées en mémoire puis jetées. Seuls des chiffres (durée de session, score, nombre d'alertes, vos retours sur les alertes avec les angles mesurés à ce moment, et vos repères personnels) sont conservés, dans `~/.fatigue_guard/history.db`.
+Les images de la webcam sont analysées en mémoire puis jetées. Seuls des chiffres (durée de session, score, nombre d'alertes, vos retours sur les alertes avec les angles mesurés à ce moment, et vos repères personnels) sont conservés, dans `~/.fatigue_guard/history.db`. Seule exception, à votre demande : `fatigue-guard evaluate --collect-eyes` garde de petites images de vos yeux (32×32, niveaux de gris) dans `~/.fatigue_guard/personnel/`, effaçables à tout moment avec `fatigue-guard eyes delete`.
 
 ## Licence
 

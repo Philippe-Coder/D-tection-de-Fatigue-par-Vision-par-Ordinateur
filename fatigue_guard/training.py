@@ -22,13 +22,38 @@ import cv2
 import numpy as np
 
 from .config import PROJECT_MODELS
-from .eye_cnn import INPUT_SIZE, MODEL_NAME, preprocess
+from .eye_cnn import FEATURE_SIZE, FEATURES, INPUT_SIZE, LOGITS, MODEL_NAME, preprocess
 
 MRL_URL = "https://mrl.cs.vsb.cz/data/eyedataset/mrlEyes_2018_01.zip"
 SEED = 42
 
 
 # ------------------------------------------------------------------ données
+def expose_features(path: Path) -> bool:
+    """Déclare les 128 caractéristiques (avant la dernière couche) comme sortie du modèle.
+
+    Les poids ne changent pas : le modèle donne les mêmes logits, plus une
+    sortie `features` que le modèle des yeux personnel utilise (niveau 3).
+    OpenCV ne sait lire que les sorties déclarées du graphe. Renvoie False si
+    elle existait déjà.
+    """
+    import onnx
+    from onnx import TensorProto, helper
+
+    model = onnx.load(str(path))
+    graph = model.graph
+    if any(o.name == FEATURES for o in graph.output):
+        return False
+    flatten = next(n for n in graph.node if n.op_type == "Flatten")
+    graph.node.append(helper.make_node("Identity", [flatten.output[0]], [FEATURES],
+                                       name="features"))
+    graph.output.append(helper.make_tensor_value_info(FEATURES, TensorProto.FLOAT,
+                                                      ["n", FEATURE_SIZE]))
+    onnx.checker.check_model(model)
+    onnx.save(model, str(path))
+    return True
+
+
 def download_mrl(data_dir: Path) -> Path:
     """Télécharge et décompresse le jeu MRL Eye (~85 000 images d'yeux)."""
     root = data_dir / "mrl_eyes"
@@ -249,10 +274,11 @@ def train(data: str = "data", epochs: int = 12, limit: int = 0, batch: int = 256
     torch.onnx.export(model, dummy, str(out), input_names=["eye"], output_names=["logits"],
                       dynamic_axes={"eye": {0: "n"}, "logits": {0: "n"}}, opset_version=13,
                       dynamo=False)
+    expose_features(out)
     net = cv2.dnn.readNetFromONNX(str(out))
     sample = x[te][:512].astype(np.float32) / 255.0
     net.setInput(sample)
-    cv_pred = net.forward().argmax(1)
+    cv_pred = net.forward(LOGITS).argmax(1)
     with torch.no_grad():
         th_pred = model(torch.from_numpy(sample)).argmax(1).numpy()
     agree = float((cv_pred == th_pred).mean())

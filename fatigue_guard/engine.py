@@ -15,7 +15,7 @@ from . import alerts as sound
 from .analyzer import FatigueAnalyzer, Snapshot
 from .config import Profile, get_profile
 from .detector import Face, FaceDetector
-from .eye_cnn import EyeStateCNN
+from .eye_cnn import EyeStateCNN, eye_images
 from .features import metrics_from_face
 from .quality import QualityMonitor
 from . import storage
@@ -136,6 +136,10 @@ class Engine:
         # à chaque session si l'option est active.
         self.use_portrait = True
         self.portrait_key: str | None = None
+        self.cnn_personal = False      # modèle des yeux personnel adopté (niveau 3)
+        # Collecte des yeux (test guidé avec --collect-eyes uniquement) :
+        # on_eyes(t, images 32×32, avis MediaPipe) à chaque image avec visage.
+        self.on_eyes: Callable[[float, list, float], None] | None = None
         self.last_session_id: int | None = None    # dernière session enregistrée
         self.last_session_s = 0.0                  # et sa durée
         self.on_update = on_update
@@ -201,9 +205,9 @@ class Engine:
         return data
 
     # ------------------------------------------------------ portrait personnel
-    def _load_portrait(self, frame, cnn_on: bool) -> Portrait | None:
+    def _load_portrait(self, frame, mode: str) -> Portrait | None:
         h, w = frame.shape[:2]
-        self.portrait_key = camera_key(self.camera, w, h, cnn_on)
+        self.portrait_key = camera_key(self.camera, w, h, mode)
         if not self.use_portrait:
             return None
         return Portrait.from_dict(storage.get_portrait(self.portrait_key))
@@ -236,6 +240,7 @@ class Engine:
             detector = FaceDetector(max_faces=2, progress=self._say)
             cnn = EyeStateCNN.load() if self.use_cnn else None
             self.cnn_active = cnn is not None
+            self.cnn_personal = cnn is not None and cnn.personal
             if self.use_phone and self.profile.phone_s > 0:
                 self._say("Chargement de la détection du téléphone…")
                 phones.ready()
@@ -277,7 +282,8 @@ class Engine:
                 frame = cv2.flip(frame, 1)  # effet miroir, plus naturel
                 now = time.monotonic()
                 if self.portrait_key is None:
-                    portrait = self._load_portrait(frame, cnn is not None)
+                    mode = "mp" if cnn is None else "cnnp" if cnn.personal else "cnn"
+                    portrait = self._load_portrait(frame, mode)
                     analyzer.portrait = portrait
 
                 with self._lock:
@@ -312,13 +318,16 @@ class Engine:
                                "mouth": metrics.mouth_open, "pitch_raw": metrics.pitch,
                                "yaw_raw": metrics.yaw, "roll_raw": metrics.roll,
                                "gaze_h": metrics.gaze_h, "distance_cm": metrics.distance_cm}
-                    if cnn is not None:
-                        p_closed = cnn.closed_probability(frame, face.landmarks)
-                        if p_closed is not None:
-                            signals["eye_cnn"] = p_closed
-                            metrics.eye_closed = 0.5 * metrics.eye_closed + 0.5 * p_closed
+                    images = (eye_images(frame, face.landmarks)
+                              if cnn is not None or self.on_eyes is not None else [])
+                    if cnn is not None and images:
+                        p_closed = float(cnn.closed_probabilities(images).mean())
+                        signals["eye_cnn"] = p_closed
+                        metrics.eye_closed = 0.5 * metrics.eye_closed + 0.5 * p_closed
                     signals["eye_fused"] = metrics.eye_closed
                     self.last_signals = signals
+                    if self.on_eyes is not None:
+                        self.on_eyes(now, images, signals["eye_mediapipe"])
                 else:
                     self.last_signals = {}
 

@@ -59,6 +59,15 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate.add_argument("--no-cnn", action="store_true")
     evaluate.add_argument("--replay", metavar="CSV",
                           help="rejoue un enregistrement dans le code actuel, sans caméra")
+    evaluate.add_argument("--collect-eyes", action="store_true",
+                          help="garde de petites images de vos yeux (sur ce PC) pour apprendre "
+                               "votre modèle des yeux personnel")
+
+    eyes_ = sub.add_parser("eyes", help="modèle des yeux personnel (images collectées, "
+                                        "entraînement, effacement)")
+    eyes_.add_argument("action", choices=["status", "train", "delete"], nargs="?",
+                       default="status")
+    eyes_.add_argument("-y", "--yes", action="store_true", help="efface sans confirmation")
 
     auto = sub.add_parser("autostart", help="démarrage automatique avec Windows")
     auto.add_argument("action", choices=["on", "off", "status"], nargs="?", default="status")
@@ -316,9 +325,15 @@ def cmd_selftest(args) -> int:
         path = find_model()
         if path is None:
             return "absent (facultatif)"
-        if EyeStateCNN.load() is None:
+        cnn = EyeStateCNN.load()
+        if cnn is None:
             raise RuntimeError(f"chargement impossible : {path}")
-        return str(path)
+        import numpy as np
+
+        logits, feats = cnn.infer(np.zeros((2, 1, 32, 32), np.float32))
+        if logits.shape != (2, 2) or feats is None or feats.shape != (2, 128):
+            raise RuntimeError("sorties du modèle inattendues (logits, caractéristiques)")
+        return f"{path}{' · modèle personnel adopté' if cnn.personal else ''}"
 
     def phone_model():
         from .objects import PhoneDetector, ensure_phone_model
@@ -422,6 +437,48 @@ def cmd_learn(args) -> int:
     return 0
 
 
+def cmd_eyes(args) -> int:
+    from rich.console import Console
+
+    from .evaluation import print_eye_report
+    from .eye_cnn import EyeStateCNN
+    from .learning import eyes
+
+    console = Console()
+    if args.action == "delete":
+        if not args.yes:
+            try:
+                answer = input(f"Effacer vos images d'yeux et le modèle personnel "
+                               f"({eyes.PERSONAL_DIR}) ? [o/N] ")
+            except EOFError:
+                answer = ""
+            if answer.strip().lower() not in ("o", "oui", "y", "yes"):
+                print("Rien n'a été effacé.")
+                return 1
+        eyes.delete_all()
+        print("Images d'yeux et modèle personnel effacés : le modèle général est utilisé.")
+        return 0
+    if args.action == "train":
+        cnn = EyeStateCNN.load(personal=False)
+        if cnn is None or not cnn.has_features:
+            print("Le CNN des yeux est absent ou trop ancien : impossible d'apprendre.")
+            return 1
+        report = eyes.train(cnn)
+        print_eye_report(console, report)
+        return 0 if report["status"] in ("adopted", "kept_general") else 1
+
+    s = eyes.status()
+    if not s["sessions"]:
+        print("Aucune image d'yeux collectée. Pour apprendre votre modèle des yeux, lancez :\n"
+              "  fatigue-guard evaluate --collect-eyes")
+        return 0
+    print(f"Images : {s['open']} yeux ouverts, {s['closed']} yeux fermés, "
+          f"{s['sessions']} collecte(s), dans {eyes.PERSONAL_DIR}")
+    for line in eyes.describe():
+        print(f"• {line}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     command = args.command or "gui"
@@ -460,7 +517,13 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.replay:
             return replay(args.replay, args.profile)
-        return run(args.profile, args.camera, use_cnn=not args.no_cnn)
+        if args.collect_eyes and args.no_cnn:
+            print("--collect-eyes a besoin du CNN des yeux : retirez --no-cnn.")
+            return 2
+        return run(args.profile, args.camera, use_cnn=not args.no_cnn,
+                   collect_eyes=args.collect_eyes)
+    if command == "eyes":
+        return cmd_eyes(args)
     if command == "train":
         from .training import train
 

@@ -19,6 +19,7 @@ from ..analyzer import ABSENT, ATTENTIF, CALIBRATION, DISTRAIT, FATIGUE, SOMNOLE
 from ..config import APP_NAME, DEFAULT_PORT, PROFILES
 from ..engine import Engine
 from ..features import FACE_OVAL, LEFT_EYE_LOOP, LIPS_LOOP, RIGHT_EYE_LOOP
+from ..learning import eyes as personal_eyes
 from ..learning.tuning import all_tunings
 from ..learning.tuning import describe as describe_learning
 from ..learning.tuning import describe_portraits
@@ -230,8 +231,8 @@ class MainWindow(QtWidgets.QMainWindow):
         st.addWidget(self.side_detail)
         sl.addWidget(status)
         sl.addSpacing(8)
-        privacy = label("Traitement 100 % local.\nAucune image enregistrée.", "faint")
-        sl.addWidget(privacy)
+        self.privacy = label("", "faint")
+        sl.addWidget(self.privacy)
         sl.addWidget(label(f"Version {__version__}", "faint"))
         outer.addWidget(side)
         outer.addWidget(self.stack, 1)
@@ -254,6 +255,7 @@ class MainWindow(QtWidgets.QMainWindow):
         sp.test_alarm.connect(self._test_alarm)
         sp.wizard_requested.connect(self.run_wizard)
         sp.forget_requested.connect(self._forget_learning)
+        sp.eyes_delete_requested.connect(self._delete_eye_images)
         self.home.feed.feedback.connect(self._on_feedback)
         self.details.feed.feedback.connect(self._on_feedback)
         self.home.report.answered.connect(self._on_self_report)
@@ -496,7 +498,18 @@ class MainWindow(QtWidgets.QMainWindow):
         lines = describe_learning() if on else []
         if self.settings.learn_portrait:
             lines += describe_portraits()
+        lines += personal_eyes.describe()
         self.settings_page.set_learning(lines)
+        has_images = bool(personal_eyes.sessions()) or (
+            personal_eyes.PERSONAL_DIR / personal_eyes.HEAD_FILE).exists()
+        self.settings_page.set_eye_images(has_images)
+        # Toujours vrai : si vous avez collecté des images d'yeux, on le dit.
+        self.privacy.setText("Traitement 100 % local.\nImages d'yeux : sur ce PC (option)."
+                             if has_images else "Traitement 100 % local.\nAucune image enregistrée.")
+
+    def _delete_eye_images(self) -> None:
+        personal_eyes.delete_all()       # le modèle général reprend à la prochaine session
+        self._refresh_learning()
 
     def _on_feedback(self, key: int, verdict: bool) -> None:
         item = self._feedback_items.pop(key, None)
@@ -642,7 +655,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._set_tray(snap.state)
         self.side_state.setText(f"● {view['pill']}")
         style(self.side_state, "color: {fg};", fg=color)
-        mode = "CNN + MediaPipe" if self.engine.cnn_active else "MediaPipe"
+        mode = ("CNN personnel + MediaPipe" if self.engine.cnn_personal
+                else "CNN + MediaPipe" if self.engine.cnn_active else "MediaPipe")
         self.side_detail.setText(f"{self.engine.fps:.0f} images/s · {mode}")
         image = issue.title.lower() if issue else "image correcte"
         self.details.footer.setText(

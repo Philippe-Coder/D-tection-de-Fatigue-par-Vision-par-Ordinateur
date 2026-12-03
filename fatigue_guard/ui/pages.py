@@ -695,6 +695,7 @@ class SettingsPage(Page):
     autostart_changed = QtCore.Signal(bool)
     wizard_requested = QtCore.Signal()
     forget_requested = QtCore.Signal()
+    eyes_delete_requested = QtCore.Signal()
 
     def __init__(self, autostart_supported: bool, parent=None):
         super().__init__("Réglages", "Enregistrés automatiquement.", parent)
@@ -778,6 +779,15 @@ class SettingsPage(Page):
             "démarrez fatigué, en parlant ou avec des lunettes de soleil. Ils ne rendent jamais "
             "la détection d'endormissement moins sensible.")
         sec.body.addWidget(Separator())
+        self.eyes_delete = QtWidgets.QPushButton("Supprimer mes images d'yeux")
+        self.eyes_delete.setCursor(Qt.PointingHandCursor)
+        self.eyes_delete.clicked.connect(self._confirm_eyes_delete)
+        self._row(sec, "Modèle des yeux personnel",
+                  "Facultatif. Lancez « fatigue-guard evaluate --collect-eyes » : pendant le test "
+                  "guidé, de petites images de vos yeux (32×32, niveaux de gris) sont gardées sur "
+                  "ce PC. Fatigue Guard apprend alors à reconnaître vos yeux, et n'adopte ce "
+                  "modèle que s'il fait mieux que le modèle général.", self.eyes_delete)
+        sec.body.addWidget(Separator())
         self.learned = label("", "small", wrap=True)
         self.learned.setTextFormat(Qt.PlainText)
         forget = QtWidgets.QPushButton("Tout oublier")
@@ -821,7 +831,8 @@ class SettingsPage(Page):
         folder.clicked.connect(lambda: QtGui.QDesktopServices.openUrl(
             QtCore.QUrl.fromLocalFile(str(DATA_DIR))))
         self._row(sec, "Données locales",
-                  f"Historique et réglages : {DATA_DIR}. Aucune image n'y est enregistrée.",
+                  f"Historique et réglages : {DATA_DIR}. Aucune image n'y est enregistrée, sauf "
+                  "les images d'yeux que vous collectez vous-même (modèle des yeux personnel).",
                   folder)
         sec.body.addWidget(Separator())
         wizard = QtWidgets.QPushButton("Relancer l'assistant")
@@ -831,7 +842,7 @@ class SettingsPage(Page):
                   "Choix du profil, test de la caméra et de l'éclairage, préférences.", wizard)
 
         about = label(f"Fatigue Guard {__version__} · Traitement 100 % local, aucune image "
-                      "enregistrée ni envoyée · Licence MIT", "faint", wrap=True)
+                      "envoyée · Licence MIT", "faint", wrap=True)
         col.addWidget(about)
         col.addStretch(1)
 
@@ -886,6 +897,17 @@ class SettingsPage(Page):
             "des sessions est conservé.")
         if answer == QtWidgets.QMessageBox.Yes:
             self.forget_requested.emit()
+
+    def _confirm_eyes_delete(self) -> None:
+        answer = QtWidgets.QMessageBox.question(
+            self, "Supprimer mes images d'yeux",
+            "Effacer toutes les images de vos yeux et le modèle des yeux personnel ?\n"
+            "Le modèle général sera utilisé à la prochaine session.")
+        if answer == QtWidgets.QMessageBox.Yes:
+            self.eyes_delete_requested.emit()
+
+    def set_eye_images(self, present: bool) -> None:
+        self.eyes_delete.setEnabled(present)
 
     def set_learning(self, lines: list[str]) -> None:
         """Résumé de ce qui a été appris, une ligne par réglage."""

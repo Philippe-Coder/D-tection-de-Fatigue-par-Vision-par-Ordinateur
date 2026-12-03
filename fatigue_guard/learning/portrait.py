@@ -43,8 +43,14 @@ EYE_MARGIN = 0.05           # la référence des yeux peut dépasser le portrait
 JAW_MARGIN = 0.05           # référence du menton : +5 % au plus
 
 
-def camera_key(index: int, width: int, height: int, cnn: bool) -> str:
-    return f"{index}:{width}x{height}:{'cnn' if cnn else 'mp'}"
+def camera_key(index: int, width: int, height: int, mode: str | bool) -> str:
+    """`mode` : mesure des yeux — "mp" (MediaPipe seul), "cnn", "cnnp" (CNN personnel).
+
+    Un booléen vaut "cnn" / "mp".
+    """
+    if isinstance(mode, bool):
+        mode = "cnn" if mode else "mp"
+    return f"{index}:{width}x{height}:{mode}"
 
 
 def camera_label(key: str) -> str:
