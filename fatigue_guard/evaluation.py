@@ -151,6 +151,9 @@ def run(profile: str = "etude", camera: int = 0, use_cnn: bool = True) -> int:
 
     engine = Engine(profile, camera, sound_enabled=False, record=False, use_cnn=use_cnn,
                     on_update=on_update, on_error=errors.append)
+    # Postures forcées (yeux fermés, bâillements) : elles n'ont pas leur place
+    # dans le portrait personnel, et le test mesure les réglages d'usine.
+    engine.use_portrait = False
 
     console.print("\n[bold]Test guidé de Fatigue Guard[/] — environ 2 minutes.\n"
                   "Pour chaque pose : lisez la consigne, prenez la pose au [bold]bip[/], "

@@ -771,9 +771,16 @@ class SettingsPage(Page):
             "d'endormissement ne sont jamais assouplies ; les profils Conduite et Examen ne "
             "changent jamais. Tout reste sur ce PC.")
         sec.body.addWidget(Separator())
+        self.portrait = self._toggle(
+            sec, "learn_portrait", "Repères personnels",
+            "Pendant les moments calmes, Fatigue Guard retient vos repères habituels (yeux au "
+            "repos, clignements), un portrait par caméra. Ils corrigent la calibration si vous "
+            "démarrez fatigué, en parlant ou avec des lunettes de soleil. Ils ne rendent jamais "
+            "la détection d'endormissement moins sensible.")
+        sec.body.addWidget(Separator())
         self.learned = label("", "small", wrap=True)
         self.learned.setTextFormat(Qt.PlainText)
-        forget = QtWidgets.QPushButton("Oublier mes retours")
+        forget = QtWidgets.QPushButton("Tout oublier")
         forget.setCursor(Qt.PointingHandCursor)
         forget.clicked.connect(self._confirm_forget)
         self._row(sec, "Ce que Fatigue Guard a appris", "", forget)
@@ -873,16 +880,17 @@ class SettingsPage(Page):
 
     def _confirm_forget(self) -> None:
         answer = QtWidgets.QMessageBox.question(
-            self, "Oublier mes retours",
-            "Effacer tous vos retours sur les alertes et vos ressentis de fin de session ?\n"
-            "Les seuils reviendront aux réglages d'usine. L'historique des sessions est conservé.")
+            self, "Tout oublier",
+            "Effacer vos retours sur les alertes, vos ressentis de fin de session et vos "
+            "repères personnels ?\nFatigue Guard reviendra aux réglages d'usine. L'historique "
+            "des sessions est conservé.")
         if answer == QtWidgets.QMessageBox.Yes:
             self.forget_requested.emit()
 
     def set_learning(self, lines: list[str]) -> None:
         """Résumé de ce qui a été appris, une ligne par réglage."""
         self.learned.setText("\n".join(f"• {line}" for line in lines) if lines else
-                             "Rien pour l'instant : vos retours sur les alertes apparaîtront ici.")
+                             "Rien pour l'instant : vos retours et vos repères apparaîtront ici.")
 
     # ------------------------------------------------------------ données
     def load(self, s: Settings, autostart_on: bool) -> None:
@@ -894,6 +902,7 @@ class SettingsPage(Page):
             self.start_on_launch.setChecked(s.start_on_launch)
             self.detect_phone.setChecked(s.detect_phone)
             self.learn.setChecked(s.learn_feedback)
+            self.portrait.setChecked(s.learn_portrait)
             self.sound.setChecked(s.sound)
             self.volume.setCurrentIndex(max(0, self.volume.findData(s.volume)))
             self.fullscreen.setChecked(s.fullscreen_alarm)

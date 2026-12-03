@@ -12,6 +12,8 @@ from dataclasses import asdict, dataclass, field
 
 from .config import Profile
 from .features import FaceMetrics
+from .learning.feedback import LOCKED_PROFILES
+from .learning.portrait import EYE_MARGIN, JAW_MARGIN, Portrait, Sampler
 
 # États possibles
 CALIBRATION = "CALIBRATION"
@@ -271,8 +273,15 @@ def _clip01(x: float) -> float:
 
 
 class FatigueAnalyzer:
-    def __init__(self, profile: Profile, tuning: dict[str, float] | None = None):
+    def __init__(self, profile: Profile, tuning: dict[str, float] | None = None,
+                 portrait: Portrait | None = None):
         self.profile = profile
+        # Portrait personnel (learning/portrait.py) : garde-fou de la calibration
+        # et repères de confort ; les moments calmes de la session l'enrichissent.
+        self.portrait: Portrait | None = portrait
+        self.sampler = Sampler()
+        self.portrait_used = False    # la calibration a été corrigée par le portrait
+        self._calm_prev = False
         # Ajustements appris de vos retours (learning/feedback.py) : des
         # multiplicateurs ≥ 1 sur quelques seuils de distraction, jamais sur
         # les alarmes d'endormissement.
@@ -388,6 +397,48 @@ class FatigueAnalyzer:
             return True     # lunettes : les yeux ne peuvent pas servir de critère
         return statistics.median(x.eye_closed for x in frames) < 0.4
 
+    def _personal(self, name: str) -> float | None:
+        return self.portrait.get(name) if self.portrait is not None else None
+
+    def _eye_ceiling(self, base: float) -> float:
+        """La référence des yeux ne peut pas être plus « fermée » que votre habitude."""
+        rest = self._personal("eye_rest")
+        if rest is not None and base > rest + EYE_MARGIN:
+            self.portrait_used = True
+            return rest + EYE_MARGIN
+        return base
+
+    def _apply_portrait(self) -> None:
+        """Corrige la calibration avec le portrait (seulement vers plus de sensibilité)."""
+        rest = self._personal("eye_rest")
+        if rest is not None and self._calib_hidden:
+            # Lunettes de soleil dès le départ : la mesure des yeux est impossible.
+            self.base_eye = rest
+            self.portrait_used = True
+        else:
+            self.base_eye = self._eye_ceiling(self.base_eye)
+        jaw = self._personal("jaw_rest")
+        if jaw is not None and (self.base_jaw <= 0 or self.base_jaw > jaw * (1 + JAW_MARGIN)):
+            # Bouche ouverte (parole) pendant la calibration : on garde votre repère.
+            self.base_jaw = jaw * (1 + JAW_MARGIN)
+            self.portrait_used = True
+
+    def _comfort(self) -> tuple[float, float]:
+        """Durée « longue » d'un clignement et fréquence « faible », réglées sur vous.
+
+        Bornes étroites, et réglages d'usine en conduite et en examen.
+        """
+        slow, rare = 0.18, 7.0
+        if self.profile.key in LOCKED_PROFILES:
+            return slow, rare
+        blink_ms = self._personal("blink_ms")
+        if blink_ms is not None:
+            slow = min(0.26, max(0.18, blink_ms / 1000.0 + 0.04))
+        rate = self._personal("blink_rate")
+        if rate is not None:
+            rare = min(7.0, max(4.0, 0.5 * rate))
+        return slow, rare
+
     def _eye_thresholds(self) -> tuple[float, float]:
         on = min(0.70, max(0.45, self.base_eye + 0.35))
         return on, on - 0.15
@@ -485,6 +536,7 @@ class FatigueAnalyzer:
                 self.base_roll = statistics.median(x.roll for x in frames)
                 self.base_jaw = statistics.median(x.jaw for x in frames)
                 self._calib_hidden = sum(x.eyes_hidden for x in frames) > len(frames) / 2
+                self._apply_portrait()
                 self.calibrated = True
                 self._calib.clear()
         if self.calibrated:
@@ -518,7 +570,7 @@ class FatigueAnalyzer:
             self._rebase.append(m.eye_closed)
             if t - self._rebase_start >= EYE_REBASE_S:
                 values = sorted(self._rebase)
-                self.base_eye = min(0.35, values[len(values) // 4])
+                self.base_eye = self._eye_ceiling(min(0.35, values[len(values) // 4]))
                 self._rebase, self._calib_hidden = None, False
         blind = self._eyes_hidden or self._rebase is not None
         snap.eyes_hidden = blind
@@ -543,6 +595,8 @@ class FatigueAnalyzer:
             if BLINK_MIN_S <= dur <= BLINK_MAX_S:
                 self._blinks.append((t, dur))
                 self.total_blinks += 1
+                if self._calm_prev:
+                    self.sampler.add_blink(dur)
         closed_for = t - self._closure_start if self._eye_is_closed else 0.0
         snap.eyes_closed_s = closed_for
 
@@ -725,12 +779,23 @@ class FatigueAnalyzer:
         snap.yawns = len(self._yawns)
         snap.nods = len(self._nods)
 
+        # ------------------------------------------------- portrait personnel
+        # Moment calme : rien d'anormal, tête droite, bouche au repos, yeux visibles.
+        calm = (self.calibrated and not blind and not distracted and not critical
+                and self._fatigue < 20.0 and perclos < 0.10 and abs(pitch) < 12.0
+                and abs(yaw) < 12.0 and m.mouth_open < 0.15 and not m.hand_mouth)
+        if calm:
+            self.sampler.add_frame(t, dt, None if self._eye_is_closed else m.eye_closed,
+                                   m.jaw if m.mouth_open < 0.08 else None)
+        self._calm_prev = calm
+
         # ---------------------------------------------------- score fatigue
+        slow_blink, rare_blink = self._comfort()
         if self.calibrated:
             raw = (
                 0.40 * _clip01((perclos - 0.06) / 0.24)
                 + 0.20 * _clip01(len(self._yawns) / 4.0)
-                + 0.15 * _clip01((blink_dur - 0.18) / 0.25)
+                + 0.15 * _clip01((blink_dur - slow_blink) / 0.25)
                 + 0.20 * _clip01(len(self._nods) / 2.0)
                 + 0.30 * _clip01(len(self._long_closures) / 2.0)
             )
@@ -745,7 +810,7 @@ class FatigueAnalyzer:
             if perclos > 0.18 and present_time > 20.0:
                 self._alert(alerts, t, "perclos", "warn",
                             f"Yeux fermés {perclos * 100:.0f} % du temps — signe net de fatigue.")
-            if p.eye_strain and present_time > 50.0 and 0 < blink_rate < 7.0:
+            if p.eye_strain and present_time > 50.0 and 0 < blink_rate < rare_blink:
                 self._alert(alerts, t, "low_blink", "info",
                             "Vous clignez peu des yeux — pensez à cligner et à regarder au loin.")
             if p.break_min > 0 and self._present_since is not None \

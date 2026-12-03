@@ -18,6 +18,8 @@ from .detector import Face, FaceDetector
 from .eye_cnn import EyeStateCNN
 from .features import metrics_from_face
 from .quality import QualityMonitor
+from . import storage
+from .learning.portrait import Portrait, camera_key, merge
 from .storage import SessionRecorder
 
 UpdateCallback = Callable[[np.ndarray, Snapshot, "Face | None"], None]
@@ -130,6 +132,10 @@ class Engine:
         self.use_hands = use_hands     # main devant la bouche (bâillement caché)
         # Ajustements appris de vos retours, par profil (learning/tuning.py).
         self.tunings: dict[str, dict[str, float]] = {}
+        # Portrait personnel par caméra (learning/portrait.py), lu et enrichi
+        # à chaque session si l'option est active.
+        self.use_portrait = True
+        self.portrait_key: str | None = None
         self.last_session_id: int | None = None    # dernière session enregistrée
         self.last_session_s = 0.0                  # et sa durée
         self.on_update = on_update
@@ -194,6 +200,24 @@ class Engine:
                 data[key] = round(value, 2)
         return data
 
+    # ------------------------------------------------------ portrait personnel
+    def _load_portrait(self, frame, cnn_on: bool) -> Portrait | None:
+        h, w = frame.shape[:2]
+        self.portrait_key = camera_key(self.camera, w, h, cnn_on)
+        if not self.use_portrait:
+            return None
+        return Portrait.from_dict(storage.get_portrait(self.portrait_key))
+
+    def _learn_portrait(self, analyzer: FatigueAnalyzer | None) -> None:
+        """Fin de session : les moments calmes rejoignent le portrait de cette caméra."""
+        if analyzer is None or not self.use_portrait or self.portrait_key is None:
+            return
+        summary = analyzer.sampler.summary()
+        if summary is None:
+            return
+        old = Portrait.from_dict(storage.get_portrait(self.portrait_key))
+        storage.save_portrait(self.portrait_key, merge(old, summary).to_dict())
+
     # ---------------------------------------------------------------- boucle
     def _say(self, msg: str) -> None:
         if self.on_status:
@@ -238,6 +262,8 @@ class Engine:
             t_start = time.monotonic()
             fails = 0
             last = t_start
+            portrait: Portrait | None = None
+            self.portrait_key = None
 
             while not self._stop.is_set():
                 ok, frame = cap.read()
@@ -250,16 +276,23 @@ class Engine:
                 fails = 0
                 frame = cv2.flip(frame, 1)  # effet miroir, plus naturel
                 now = time.monotonic()
+                if self.portrait_key is None:
+                    portrait = self._load_portrait(frame, cnn is not None)
+                    analyzer.portrait = portrait
 
                 with self._lock:
                     if self._new_profile is not None:
                         # Nouveau profil = nouvelle session.
                         if recorder:
                             recorder.close(analyzer, now - t_start)
+                        self._learn_portrait(analyzer)
+                        if self.use_portrait and self.portrait_key:
+                            portrait = Portrait.from_dict(storage.get_portrait(self.portrait_key))
                         self.profile = self._new_profile
                         self._new_profile = None
                         analyzer = FatigueAnalyzer(self.profile,
-                                                   self.tunings.get(self.profile.key))
+                                                   self.tunings.get(self.profile.key),
+                                                   portrait if self.use_portrait else None)
                         self.analyzer = analyzer
                         recorder = SessionRecorder(self.profile.key) if self.record else None
                         t_start = now
@@ -345,6 +378,10 @@ class Engine:
                 self.last_session_s = time.monotonic() - t_start
                 recorder.close(analyzer, self.last_session_s)
                 self.last_session_id = recorder.last_session_id
+            try:
+                self._learn_portrait(analyzer)
+            except Exception:  # noqa: BLE001 — un portrait non enregistré n'est jamais bloquant
+                pass
             if cap is not None:
                 cap.release()
             if detector is not None:

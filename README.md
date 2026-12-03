@@ -62,7 +62,22 @@ Sous chaque alerte, deux liens : **Fausse alerte** et **C'était juste**. Après
   - les alarmes d'endormissement (micro-sommeil, hochements, somnolence) ne sont **jamais** assouplies : « Ce n'était pas un endormissement » est noté, mais ne change rien ;
   - les profils **Conduite** et **Examen** sont verrouillés.
 - **Ressenti en fin de session** : après au moins 10 minutes de surveillance, l'accueil demande, facultativement, comment vous vous sentiez. Il s'agit de l'échelle de somnolence de Karolinska. Si vous vous êtes dit somnolent au moins 3 fois alors que le score de fatigue restait bas, le score devient plus sensible pour vous (×1,3 au plus). Se dire en forme ne le rend jamais moins sensible.
-- **Voir et oublier** : **Réglages → Apprentissage** liste ce qui a été appris (« Regard détourné (tête tournée) (bureau) : 28° → 34.2° · 8 retours (6 fausses) »). Le bouton **Oublier mes retours** efface tout. En ligne de commande : `fatigue-guard learn` et `fatigue-guard learn reset`. Les retours sont dans `~/.fatigue_guard/history.db` (tables `feedback` et `self_reports`).
+- **Voir et oublier** : **Réglages → Apprentissage** liste ce qui a été appris (« Regard détourné (tête tournée) (bureau) : 28° → 34.2° · 8 retours (6 fausses) »). Le bouton **Tout oublier** efface tout, repères personnels compris. En ligne de commande : `fatigue-guard learn` et `fatigue-guard learn reset`. Les retours sont dans `~/.fatigue_guard/history.db` (tables `feedback` et `self_reports`).
+
+### Repères personnels
+
+La calibration de 5 s du début de session prend vos yeux, votre tête et votre bouche comme référence. Si vous démarrez déjà fatigué, en parlant ou avec des lunettes de soleil, cette référence est faussée pour toute la session. Fatigue Guard retient donc aussi vos repères habituels, d'une session à l'autre.
+
+- **Ce qui est retenu** : le niveau de vos yeux au repos, la distance nez-menton bouche fermée, la durée et la fréquence habituelles de vos clignements. Ces mesures ne sont prises que pendant les **moments calmes** : attentif, peu de fatigue, tête droite, bouche au repos, yeux visibles. Ainsi la fatigue n'est jamais apprise comme si c'était la normale.
+- **Comment** : une session compte si elle a au moins 2 minutes de calme. Les premières sessions sont moyennées, puis chaque nouvelle session ne pèse plus que 20 %. Une session trop différente de vos habitudes (autre éclairage, autre personne) est ignorée. Un repère sert à partir de **3 sessions**.
+- **Un portrait par caméra**, résolution et mode de mesure des yeux : la webcam du bureau et celle de la voiture ne donnent pas les mêmes valeurs.
+- **À quoi il sert** :
+  - la référence des yeux ne peut pas être plus « fermée » que votre habitude (+0,05 au plus) ; démarrer les yeux mi-clos ne retarde donc plus l'alarme ;
+  - avec des lunettes de soleil dès le départ, la référence des yeux vient du portrait ;
+  - si vous parlez pendant la calibration, la référence du menton reste la vôtre, et le bâillement caché derrière la main reste détecté ;
+  - la durée « normale » d'un clignement et la fréquence en dessous de laquelle on vous rappelle de cligner se règlent sur vous, dans des bornes étroites. Ce dernier réglage ne s'applique jamais en conduite ni en examen.
+- Le portrait **ne rend jamais la détection d'endormissement moins sensible**. Le test guidé (`fatigue-guard evaluate`) ne l'utilise pas et ne l'enrichit pas.
+- **Voir et oublier** : comme les retours, dans **Réglages → Apprentissage** (interrupteur « Repères personnels », bouton **Tout oublier**) et avec `fatigue-guard learn`. Table `portraits` de `history.db`.
 
 > **Conduite** : Fatigue Guard est une aide, pas un dispositif de sécurité homologué. Au moindre signe de somnolence, arrêtez-vous.
 >
@@ -252,6 +267,7 @@ fatigue_guard/
 ├── settings.py    réglages de l'utilisateur (JSON)
 ├── storage.py     historique SQLite, bilans par jour et par heure, retours et ressentis
 ├── learning/      apprentissage local par vos retours
+│   ├── portrait.py  repères personnels par caméra, appris des moments calmes
 │   ├── feedback.py  régression logistique et garde-fous, gain de fatigue (ressenti KSS)
 │   └── tuning.py    ajustements par profil, résumé lisible
 ├── server.py      serveur d'état local pour les extensions
@@ -320,7 +336,7 @@ Les tests simulent des scénarios complets (clignements normaux, micro-sommeil, 
 
 ## Vie privée
 
-Les images de la webcam sont analysées en mémoire puis jetées. Seuls des chiffres (durée de session, score, nombre d'alertes, et vos retours sur les alertes avec les angles mesurés à ce moment) sont conservés, dans `~/.fatigue_guard/history.db`.
+Les images de la webcam sont analysées en mémoire puis jetées. Seuls des chiffres (durée de session, score, nombre d'alertes, vos retours sur les alertes avec les angles mesurés à ce moment, et vos repères personnels) sont conservés, dans `~/.fatigue_guard/history.db`.
 
 ## Licence
 

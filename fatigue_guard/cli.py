@@ -121,6 +121,7 @@ def cmd_run(args) -> int:
                     on_update=on_update, on_error=errors.append,
                     on_status=lambda m: status.update(msg=m))
     engine.volume = saved.volume
+    engine.use_portrait = saved.learn_portrait
     if saved.learn_feedback:
         from .learning.tuning import all_tunings
 
@@ -387,28 +388,32 @@ def cmd_autostart(args) -> int:
 def cmd_learn(args) -> int:
     from . import storage
     from .learning.feedback import MIN_FEEDBACK
-    from .learning.tuning import describe
+    from .learning.tuning import describe, describe_portraits
     from .settings import load as load_settings
 
     if args.action == "reset":
         if not args.yes:
             try:
-                answer = input("Oublier tous vos retours et ressentis ? [o/N] ")
+                answer = input("Oublier vos retours, ressentis et repères personnels ? [o/N] ")
             except EOFError:
                 answer = ""
             if answer.strip().lower() not in ("o", "oui", "y", "yes"):
                 print("Rien n'a été effacé.")
                 return 1
         storage.clear_learning()
-        print("Retours oubliés : les seuils reviennent aux réglages d'usine.")
+        print("Tout est oublié : Fatigue Guard revient aux réglages d'usine.")
         return 0
 
-    lines = describe()
-    if not load_settings().learn_feedback:
-        print("Apprentissage désactivé dans les réglages : rien n'est appliqué.")
+    saved = load_settings()
+    if not saved.learn_feedback:
+        print("Apprentissage par vos retours désactivé dans les réglages : rien n'est appliqué.")
+    if not saved.learn_portrait:
+        print("Repères personnels désactivés dans les réglages : rien n'est appliqué.")
+    lines = describe() + describe_portraits()
     if not lines:
         print("Rien d'appris pour l'instant. Répondez « Fausse alerte » ou « C'était juste » "
-              "sous les alertes de l'application.")
+              "sous les alertes de l'application ; vos repères se construisent au fil des "
+              "sessions.")
         return 0
     for line in lines:
         print(f"• {line}")

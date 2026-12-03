@@ -50,6 +50,12 @@ CREATE TABLE IF NOT EXISTS self_reports (
     t REAL NOT NULL,
     kss INTEGER NOT NULL CHECK (kss BETWEEN 1 AND 9)
 );
+-- Portrait personnel par caméra : vos repères habituels (chiffres seulement).
+CREATE TABLE IF NOT EXISTS portraits (
+    camera TEXT PRIMARY KEY,
+    updated REAL NOT NULL,
+    data TEXT NOT NULL DEFAULT '{}'
+);
 """
 # Colonnes ajoutées après coup aux bases existantes.
 MIGRATIONS = (("sessions", "max_fatigue", "REAL"),)
@@ -174,12 +180,52 @@ def self_reports(path=None) -> list[dict]:
         return []
 
 
+def get_portrait(camera: str, path=None) -> dict | None:
+    try:
+        with closing(_connect(path)) as conn:
+            row = conn.execute("SELECT data FROM portraits WHERE camera=?", (camera,)).fetchone()
+    except sqlite3.Error:
+        return None
+    if row is None:
+        return None
+    try:
+        return json.loads(row["data"])
+    except ValueError:
+        return None
+
+
+def save_portrait(camera: str, data: dict, path=None) -> bool:
+    try:
+        with closing(_connect(path)) as conn, conn:
+            conn.execute("INSERT OR REPLACE INTO portraits (camera, updated, data) VALUES (?,?,?)",
+                         (camera, time.time(), json.dumps(data)))
+        return True
+    except sqlite3.Error:
+        return False
+
+
+def portraits(path=None) -> dict[str, dict]:
+    try:
+        with closing(_connect(path)) as conn:
+            rows = conn.execute("SELECT camera, data FROM portraits ORDER BY camera").fetchall()
+    except sqlite3.Error:
+        return {}
+    out = {}
+    for r in rows:
+        try:
+            out[r["camera"]] = json.loads(r["data"])
+        except ValueError:
+            pass
+    return out
+
+
 def clear_learning(path=None) -> None:
-    """Oublie tous les retours et ressentis (l'historique des sessions est conservé)."""
+    """Oublie retours, ressentis et portraits (l'historique des sessions est conservé)."""
     try:
         with closing(_connect(path)) as conn, conn:
             conn.execute("DELETE FROM feedback")
             conn.execute("DELETE FROM self_reports")
+            conn.execute("DELETE FROM portraits")
     except sqlite3.Error:
         pass
 

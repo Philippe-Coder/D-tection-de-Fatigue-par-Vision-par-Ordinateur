@@ -4,6 +4,7 @@ from __future__ import annotations
 from .. import storage
 from ..analyzer import GAZE_AWAY
 from ..config import PROFILES, get_profile
+from . import portrait
 from .feedback import KNOBS, LOCKED_PROFILES, compute_tuning, counts, fatigue_gain
 
 
@@ -68,3 +69,9 @@ def describe(path=None) -> list[str]:
         lines.append(f"Score de fatigue plus sensible (× {gain:.2f}), d'après votre ressenti "
                      "en fin de session")
     return lines
+
+
+def describe_portraits(path=None) -> list[str]:
+    """Une ligne par caméra : « Repères personnels (caméra 0, 640×480) : … »."""
+    return [portrait.describe(key, portrait.Portrait.from_dict(data))
+            for key, data in storage.portraits(path).items()]

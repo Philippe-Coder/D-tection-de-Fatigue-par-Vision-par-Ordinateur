@@ -21,6 +21,7 @@ from ..engine import Engine
 from ..features import FACE_OVAL, LEFT_EYE_LOOP, LIPS_LOOP, RIGHT_EYE_LOOP
 from ..learning.tuning import all_tunings
 from ..learning.tuning import describe as describe_learning
+from ..learning.tuning import describe_portraits
 from ..server import StatusServer
 from .onboarding import Onboarding
 from .overlays import AlarmOverlay, BreakDialog, MiniWindow
@@ -131,6 +132,7 @@ class MainWindow(QtWidgets.QMainWindow):
                              on_error=self.engine_error.emit,
                              on_status=self.engine_status.emit)
         self.engine.volume = s.volume
+        self.engine.use_portrait = s.learn_portrait
         if s.learn_feedback:
             self.engine.set_tunings(all_tunings())
         self.frame_ready.connect(self._consume, Qt.QueuedConnection)
@@ -362,6 +364,9 @@ class MainWindow(QtWidgets.QMainWindow):
             self._refresh_learning()
             if not value:
                 self.home.report.hide()
+        elif key == "learn_portrait":
+            self.engine.use_portrait = value     # pris en compte à la prochaine session
+            self._refresh_learning()
         elif key == "show_video":
             self.home.set_video_visible(value)
             self._video_placeholder = False
@@ -465,6 +470,7 @@ class MainWindow(QtWidgets.QMainWindow):
         with self._pending_lock:
             self._pending = None
         self._set_running_ui(False)
+        self._refresh_learning()        # le portrait vient peut-être de s'enrichir
         self._offer_self_report()
 
     def _offer_self_report(self) -> None:
@@ -487,7 +493,10 @@ class MainWindow(QtWidgets.QMainWindow):
         """Recalcule les ajustements appris et les applique au moteur."""
         on = self.settings.learn_feedback
         self.engine.set_tunings(all_tunings() if on else {})
-        self.settings_page.set_learning(describe_learning() if on else [])
+        lines = describe_learning() if on else []
+        if self.settings.learn_portrait:
+            lines += describe_portraits()
+        self.settings_page.set_learning(lines)
 
     def _on_feedback(self, key: int, verdict: bool) -> None:
         item = self._feedback_items.pop(key, None)

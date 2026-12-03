@@ -35,6 +35,7 @@ class Settings:
     start_on_launch: bool = False      # démarrer la surveillance dès l'ouverture
     detect_phone: bool = True          # repérer un téléphone en main (selon le profil)
     learn_feedback: bool = True        # retours sur les alertes et ajustements appris
+    learn_portrait: bool = True        # repères personnels appris d'une session à l'autre
     pause_min: int = 15                # durée du bouton « Pause »
     theme: str = "systeme"             # systeme | sombre | clair
     onboarded: bool = False            # assistant de premier lancement terminé
