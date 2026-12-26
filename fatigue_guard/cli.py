@@ -142,6 +142,11 @@ def cmd_run(args) -> int:
         s = engine.latest
         if not engine.running:
             return Panel(Text(status["msg"] or "Démarrage…", style="cyan"), title="Fatigue Guard")
+        if engine.camera_state != "ok":
+            # Caméra perdue ou masquée : surveillance interrompue, pas de chiffres périmés.
+            return Panel(Text(engine.camera_message, style="bold red"),
+                         title=f"Fatigue Guard · {engine.profile.label}", border_style="red",
+                         subtitle="Ctrl+C pour arrêter")
         style = styles.get(s.state, "")
         color = "green" if s.vigilance >= 70 else "yellow" if s.vigilance >= 40 else "red"
         head = Table.grid(padding=(0, 2))

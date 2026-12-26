@@ -9,6 +9,7 @@ const STATE_COLORS = {
   SOMNOLENT: COLORS.danger,
   ABSENT: COLORS.idle,
   CALIBRATION: COLORS.info,
+  CAMERA: COLORS.danger,
 };
 
 let running = false;
@@ -61,7 +62,7 @@ function render(status) {
   $('toggle').classList.toggle('running', running);
   $('recalibrate').disabled = !running;
 
-  const measuring = running && status.state !== 'CALIBRATION' && status.state !== 'ABSENT';
+  const measuring = running && !['CALIBRATION', 'ABSENT', 'CAMERA'].includes(status.state);
   const score = Math.round(status.vigilance);
   const color = !running ? COLORS.idle
     : status.state !== 'ATTENTIF' ? STATE_COLORS[status.state] || COLORS.warn
@@ -84,9 +85,10 @@ function render(status) {
   $('quality').textContent = quality ? `⚠ ${quality}` : '';
   $('quality').hidden = !quality;
 
-  $('perclos').textContent = running ? `${Math.round(status.perclos * 100)} %` : '—';
-  $('blinks').textContent = running && status.blink_rate ? String(Math.round(status.blink_rate)) : '—';
-  $('yawns').textContent = running ? String(status.yawns) : '—';
+  const live = running && status.state !== 'CAMERA';   // caméra perdue : chiffres périmés
+  $('perclos').textContent = live ? `${Math.round(status.perclos * 100)} %` : '—';
+  $('blinks').textContent = live && status.blink_rate ? String(Math.round(status.blink_rate)) : '—';
+  $('yawns').textContent = live ? String(status.yawns) : '—';
   $('session').textContent = running ? duration(status.session_s) : '—';
   renderAlerts(running ? status.recent_alerts : []);
 }

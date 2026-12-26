@@ -193,6 +193,9 @@ class HomePage(Page):
 
         self.banner = Banner()
         self.root.addWidget(self.banner)
+        # Caméra perdue ou masquée : la surveillance est interrompue, on le dit en premier.
+        self.camera_banner = Banner(tone="warn")
+        self.root.addWidget(self.camera_banner)
         # Qualité d'image : visible tant que le problème dure, retiré dès qu'il est corrigé.
         self.quality_banner = Banner(tone="warn")
         self.quality_banner.dismissed.connect(self._quality_dismissed)
@@ -394,6 +397,13 @@ class HomePage(Page):
 
     def add_alert(self, stamp: str, message: str, level: str, key: int | None = None) -> None:
         self.feed.add(stamp, message, LEVEL_COLORS.get(level, ACCENT), key)
+
+    def set_camera(self, state: str, message: str) -> None:
+        """Bandeau « caméra perdue / masquée » ; retiré quand l'image revient."""
+        if state == "ok":
+            self.camera_banner.hide()
+        else:
+            self.camera_banner.show_message(message, "camera", DANGER)
 
     def set_quality(self, issue) -> None:
         """Affiche (ou retire) le problème d'image en cours ; None = image correcte."""

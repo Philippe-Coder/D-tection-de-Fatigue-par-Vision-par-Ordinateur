@@ -1,0 +1,135 @@
+# Publication automatique : pousser un tag vX.Y.Z construit, teste et publie la release.
+#
+#   1. Mettre la version X.Y.Z dans les quatre fichiers (voir packaging/release.py)
+#   2. Écrire packaging/release-notes/vX.Y.Z.md
+#   3. git tag -a vX.Y.Z -m "Fatigue Guard X.Y.Z" && git push origin vX.Y.Z
+#
+# Une release déjà publiée n'est jamais remplacée : le workflow s'arrête si elle existe.
+#
+# Répétition : lancé à la main (onglet Actions → Release → Run workflow), il fait
+# tout sauf publier ; les fichiers construits restent téléchargeables 7 jours.
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write   # créer la release et y joindre les fichiers
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      QT_QPA_PLATFORM: offscreen
+      PYTHONUTF8: "1"
+      GH_TOKEN: ${{ github.token }}
+      PUBLISH: ${{ github.event_name == 'push' }}
+      # Inno Setup 7.1.1, version officielle (github.com/jrsoftware/issrc), vérifiée par empreinte.
+      INNO_URL: https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe
+      INNO_SHA256: 8A5A6711C3766A6E5FB74F280BA0E3551E719CE94538D901FDBD1F8F9920B3F0
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            requirements/constraints.txt
+
+      - name: Version, notes et release existante
+        run: |
+          if ($env:PUBLISH -eq "true") {
+            $tag = $env:GITHUB_REF_NAME
+          } else {
+            # Répétition : la version du code, sans tag.
+            $tag = "v" + (python packaging/release.py version)
+          }
+          "TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          python packaging/release.py check $tag
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0 -and $env:PUBLISH -eq "true") {
+            Write-Error "La release $tag existe déjà. Une release publiée n'est jamais remplacée : passez à la version suivante."
+            exit 1
+          }
+          exit 0
+
+      - name: Dépendances (versions figées)
+        run: python -m pip install -e ".[dev]" pyinstaller pyflakes -c requirements/constraints.txt
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.fatigue_guard/models
+          key: mediapipe-models-${{ hashFiles('fatigue_guard/detector.py', 'fatigue_guard/objects.py') }}
+
+      - name: Analyse statique et tests
+        run: |
+          python -m pyflakes fatigue_guard tests packaging
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          python -m pytest -q
+
+      - name: Inno Setup 7.1.1 (empreinte vérifiée)
+        run: |
+          $exe = Join-Path $env:RUNNER_TEMP "innosetup.exe"
+          Invoke-WebRequest $env:INNO_URL -OutFile $exe
+          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash
+          if ($hash -ne $env:INNO_SHA256) { throw "Empreinte d'Inno Setup inattendue : $hash" }
+          $dir = Join-Path $env:GITHUB_WORKSPACE ".tools\InnoSetup"
+          Start-Process $exe -Wait -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/DIR=`"$dir`""
+          if (-not (Test-Path (Join-Path $dir "ISCC.exe"))) { throw "ISCC.exe introuvable après installation" }
+
+      - name: Installateur (PyInstaller, autotest, Inno Setup)
+        run: ./packaging/build.ps1 -Python (Get-Command python).Source
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "22"
+
+      - name: Extensions VS Code et navigateur
+        run: |
+          $v = $env:TAG.TrimStart("v")
+          Push-Location vscode-extension
+          npx --yes @vscode/vsce@4.1.1 package --out "../dist/fatigue-guard-$v.vsix"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Pop-Location
+          python packaging/make_browser_zip.py
+
+      - name: Notes de version
+        run: |
+          $v = $env:TAG.TrimStart("v")
+          $sha = (Get-Content "dist/FatigueGuard-Setup-$v.exe.sha256").Split(" ")[0]
+          python packaging/release.py notes $sha "dist/notes-$v.md"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Répétition — fichiers construits (rien n'est publié)
+        if: github.event_name != 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: fatigue-guard-repetition
+          retention-days: 7
+          path: |
+            dist/FatigueGuard-Setup-*.exe
+            dist/FatigueGuard-Setup-*.exe.sha256
+            dist/fatigue-guard-*.vsix
+            dist/fatigue-guard-browser-*.zip
+            dist/notes-*.md
+
+      - name: Publication
+        if: github.event_name == 'push'
+        run: |
+          $v = $env:TAG.TrimStart("v")
+          gh release create $env:TAG --verify-tag --title "Fatigue Guard $v" --notes-file "dist/notes-$v.md" `
+            "dist/FatigueGuard-Setup-$v.exe" "dist/FatigueGuard-Setup-$v.exe.sha256" `
+            "dist/fatigue-guard-$v.vsix" "dist/fatigue-guard-browser-$v.zip"

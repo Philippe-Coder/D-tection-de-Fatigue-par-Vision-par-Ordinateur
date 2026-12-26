@@ -1,0 +1,56 @@
+# Tests à chaque modification poussée sur main et à chaque pull request.
+# Même environnement que l'installateur : Windows, Python 3.12, versions figées.
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      QT_QPA_PLATFORM: offscreen   # interface testée sans écran
+      PYTHONUTF8: "1"
+    steps:
+      # Actions fixées sur l'empreinte exacte de leur version (v7.0.1, v7.1.0, v6.1.0).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            requirements/constraints.txt
+
+      - name: Dépendances (versions figées)
+        run: python -m pip install -e ".[dev]" pyflakes -c requirements/constraints.txt
+
+      # Modèles MediaPipe (visage, téléphone, mains), téléchargés au premier usage.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.fatigue_guard/models
+          key: mediapipe-models-${{ hashFiles('fatigue_guard/detector.py', 'fatigue_guard/objects.py') }}
+
+      - name: Analyse statique
+        run: python -m pyflakes fatigue_guard tests packaging
+
+      - name: Syntaxe des extensions
+        run: |
+          node --check vscode-extension/extension.js
+          node --check browser-extension/background.js
+          node --check browser-extension/popup.js
+
+      - name: Tests
+        run: python -m pytest -q

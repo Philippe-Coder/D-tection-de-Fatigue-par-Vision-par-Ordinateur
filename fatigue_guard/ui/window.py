@@ -92,6 +92,7 @@ class MainWindow(QtWidgets.QMainWindow):
     frame_ready = QtCore.Signal()
     engine_error = QtCore.Signal(str)
     engine_status = QtCore.Signal(str)
+    camera_event = QtCore.Signal(str, str)
     remote_command = QtCore.Signal(str)
 
     def __init__(self, settings: store.Settings | None = None, port: int = DEFAULT_PORT, *,
@@ -131,7 +132,8 @@ class MainWindow(QtWidgets.QMainWindow):
                              use_phone=s.detect_phone,
                              on_update=self._on_engine_update,
                              on_error=self.engine_error.emit,
-                             on_status=self.engine_status.emit)
+                             on_status=self.engine_status.emit,
+                             on_camera=self.camera_event.emit)
         self.engine.volume = s.volume
         self.engine.use_portrait = s.learn_portrait
         if s.learn_feedback:
@@ -139,6 +141,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.frame_ready.connect(self._consume, Qt.QueuedConnection)
         self.engine_error.connect(self._on_error)
         self.engine_status.connect(self._on_status)
+        self.camera_event.connect(self._on_camera, Qt.QueuedConnection)
         self.remote_command.connect(self._on_remote)
 
         self._build_ui()
@@ -444,6 +447,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._report_session = None
         self.details.reset()
         self.home.reset_quality()
+        self.home.set_camera("ok", "")
         self._quality_notified.clear()
         self._video_placeholder = False
         self.home.set_starting("Préparation de la caméra et du modèle de visage.")
@@ -469,6 +473,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _halt(self) -> None:
         self.alarm.dismiss()
         self.engine.stop(wait=True)
+        self.home.set_camera("ok", "")
         with self._pending_lock:
             self._pending = None
         self._set_running_ui(False)
@@ -740,7 +745,33 @@ class MainWindow(QtWidgets.QMainWindow):
         if state:
             self.tray.setToolTip(f"{APP_NAME} — {self.engine.latest.state_label}")
 
+    def _on_camera(self, state: str, message: str) -> None:
+        """Caméra perdue, masquée ou retrouvée : prévenir partout, fenêtre cachée ou non."""
+        if not self._starting():
+            return                      # message arrivé après l'arrêt : sans objet
+        self.home.set_camera(state, message)
+        if state == "ok":
+            self.tray.showMessage(APP_NAME, message, QtWidgets.QSystemTrayIcon.Information, 4000)
+            self._tray_state = "init"   # l'icône reprendra l'état réel à la prochaine image
+            return
+        label_ = "Caméra masquée" if state == "blocked" else "Caméra perdue"
+        self.side_state.setText(f"● {label_}")
+        style(self.side_state, "color: {fg};", fg=DANGER)
+        self.side_detail.setText("Surveillance interrompue")
+        self.tray.setIcon(make_icon(DANGER))
+        self.tray.setToolTip(f"{APP_NAME} — {label_.lower()}, surveillance interrompue")
+        self._tray_state = "camera"
+        self.mini.show_state(label_, "Surveillance interrompue", DANGER, None)
+        if self.settings.show_video:
+            self.home.video.set_message(label_, message, "camera")
+        # Toujours une notification : la personne croit peut-être être protégée.
+        self.tray.showMessage(f"{APP_NAME} — {label_}", message,
+                              QtWidgets.QSystemTrayIcon.Warning, 10000)
+
     def _on_error(self, message: str) -> None:
+        self.tray.showMessage(f"{APP_NAME} — surveillance arrêtée", message,
+                              QtWidgets.QSystemTrayIcon.Critical, 10000)
+        self.home.set_camera("ok", "")
         self._set_running_ui(False)
         self.home.set_error(message)
         self.home.video.set_message("Caméra indisponible", message, "warning")

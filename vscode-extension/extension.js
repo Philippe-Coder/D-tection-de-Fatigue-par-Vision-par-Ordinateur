@@ -15,6 +15,7 @@ const ICONS = {
   FATIGUE: '$(warning)',
   SOMNOLENT: '$(alert)',
   ABSENT: '$(circle-slash)',
+  CAMERA: '$(debug-disconnect)',
 };
 
 let item;
@@ -102,12 +103,13 @@ function render(status) {
     return;
   }
   const icon = ICONS[status.state] || '$(eye)';
-  const showScore = status.state !== 'CALIBRATION' && status.state !== 'ABSENT';
+  // Caméra perdue : aucun score affiché, la surveillance est interrompue.
+  const showScore = !['CALIBRATION', 'ABSENT', 'CAMERA'].includes(status.state);
   item.text = showScore
     ? `${icon} ${Math.round(status.vigilance)} % ${status.state_label}`
     : `${icon} ${status.state_label}`;
   item.backgroundColor =
-    status.state === 'SOMNOLENT'
+    status.state === 'SOMNOLENT' || status.state === 'CAMERA'
       ? new vscode.ThemeColor('statusBarItem.errorBackground')
       : status.state === 'FATIGUE' || status.state === 'DISTRAIT'
       ? new vscode.ThemeColor('statusBarItem.warningBackground')
@@ -115,6 +117,14 @@ function render(status) {
 
   const tip = new vscode.MarkdownString();
   tip.appendMarkdown(`**Fatigue Guard** — ${status.profile_label}\n\n`);
+  if (status.state === 'CAMERA') {
+    // Surveillance interrompue : pas de chiffres périmés, seulement l'explication.
+    tip.appendMarkdown('$(warning) ');
+    tip.appendText(status.reason || 'Caméra indisponible');
+    tip.supportThemeIcons = true;
+    item.tooltip = tip;
+    return;
+  }
   tip.appendMarkdown(`| | |\n|---|---|\n`);
   tip.appendMarkdown(`| Vigilance | ${Math.round(status.vigilance)} % |\n`);
   tip.appendMarkdown(`| Yeux fermés (1 min) | ${Math.round(status.perclos * 100)} % |\n`);

@@ -12,7 +12,7 @@ import cv2
 import numpy as np
 
 from . import alerts as sound
-from .analyzer import FatigueAnalyzer, Snapshot
+from .analyzer import Alert, FatigueAnalyzer, Snapshot
 from .config import Profile, get_profile
 from .detector import Face, FaceDetector
 from .eye_cnn import EyeStateCNN, eye_images
@@ -41,6 +41,63 @@ def _phone_seen(detector, frame_rgb) -> bool:
 
 def _hand_on_mouth(detector, frame_rgb, landmarks) -> bool:
     return detector.covers_mouth(frame_rgb, landmarks)
+
+
+# ------------------------------------------------------------------ caméra
+# Une caméra peut disparaître en pleine session : débranchée, prise par une
+# autre application (Teams, Zoom), PC sorti de veille, pilote qui fige l'image.
+# La surveillance ne doit jamais s'arrêter en silence : on prévient, on tente
+# de reconnecter sans fin, et l'on reprend dès que l'image revient.
+CAMERA_FAIL_S = 2.0          # lectures en échec pendant 2 s : caméra perdue
+FROZEN_S = 5.0               # image strictement identique 5 s : flux figé (un capteur a du bruit)
+BLACK_S = 3.0                # image noire 3 s : cache de la caméra fermé ?
+BLACK_LEVEL = 8              # niveau maximal (sur 255) d'une image « noire »
+RECONNECT_DELAYS_S = (1.0, 2.0, 3.0, 5.0)   # puis toutes les 5 s
+START_WAIT_S = 8.0           # au démarrage (session Windows), la caméra peut tarder
+RECALIBRATE_AFTER_S = 60.0   # coupure plus longue : la personne a pu bouger
+CAMERA_MESSAGES = {
+    "lost": "Caméra perdue : la surveillance est interrompue. Reconnexion en cours…",
+    "frozen": "L'image de la caméra est figée : la surveillance est interrompue. "
+              "Reconnexion en cours…",
+    "blocked": "Image noire : le cache de la caméra est peut-être fermé. La surveillance "
+               "ne voit plus votre visage.",
+    "ok": "Caméra retrouvée : la surveillance a repris.",
+}
+
+
+class CameraWatch:
+    """Repère une caméra perdue, figée ou masquée, à partir des images reçues."""
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self._fail_since: float | None = None
+        self._sig: bytes | None = None
+        self._same_since: float | None = None
+        self._black_since: float | None = None
+
+    def read_failed(self, t: float) -> bool:
+        """Lecture en échec ; vrai quand les échecs durent depuis CAMERA_FAIL_S."""
+        if self._fail_since is None:
+            self._fail_since = t
+        return t - self._fail_since >= CAMERA_FAIL_S
+
+    def frame(self, t: float, frame: np.ndarray) -> str | None:
+        """Image reçue ; renvoie "blocked", "frozen" ou None si elle est normale."""
+        self._fail_since = None
+        small = cv2.resize(frame, (32, 24), interpolation=cv2.INTER_AREA)
+        if int(small.max()) <= BLACK_LEVEL:
+            self._black_since = t if self._black_since is None else self._black_since
+            self._sig = None
+            return "blocked" if t - self._black_since >= BLACK_S else None
+        self._black_since = None
+        sig = small.tobytes()
+        if sig != self._sig:
+            # Nouvelle image : le chronomètre « figée » part de sa première apparition.
+            self._sig, self._same_since = sig, t
+            return None
+        return "frozen" if t - self._same_since >= FROZEN_S else None
 
 
 def open_camera(index: int) -> cv2.VideoCapture | None:
@@ -120,7 +177,8 @@ class Engine:
                  use_phone: bool = True, use_hands: bool = True,
                  on_update: UpdateCallback | None = None,
                  on_error: Callable[[str], None] | None = None,
-                 on_status: Callable[[str], None] | None = None):
+                 on_status: Callable[[str], None] | None = None,
+                 on_camera: Callable[[str, str], None] | None = None):
         self.profile = profile if isinstance(profile, Profile) else get_profile(profile)
         self.camera = camera
         self.sound_enabled = sound_enabled
@@ -145,6 +203,11 @@ class Engine:
         self.on_update = on_update
         self.on_error = on_error
         self.on_status = on_status
+        # État de la caméra : "ok", "lost" (perdue ou figée, reconnexion en cours)
+        # ou "blocked" (image noire). on_camera(état, message) à chaque changement.
+        self.on_camera = on_camera
+        self.camera_state = "ok"
+        self.camera_message = ""
 
         self.latest = Snapshot(profile=self.profile.key)
         self.last_signals: dict = {}   # signaux bruts de la dernière image (diagnostic)
@@ -199,6 +262,14 @@ class Engine:
         issue = self.quality.issue if self.running else None
         data["quality"] = issue.code if issue else ""
         data["quality_message"] = f"{issue.title} : {issue.advice}" if issue else ""
+        data["camera"] = self.camera_state if self.running else "ok"
+        if self.running and self.camera_state != "ok":
+            # Ne jamais laisser croire que la surveillance continue : l'état
+            # affiché par les extensions devient « Caméra perdue ».
+            data.update(state="CAMERA", alarm=False, quality=self.camera_state,
+                        state_label="Caméra masquée" if self.camera_state == "blocked"
+                        else "Caméra perdue",
+                        reason=self.camera_message, quality_message=self.camera_message)
         for key, value in list(data.items()):
             if isinstance(value, float):
                 data[key] = round(value, 2)
@@ -221,6 +292,45 @@ class Engine:
             return
         old = Portrait.from_dict(storage.get_portrait(self.portrait_key))
         storage.save_portrait(self.portrait_key, merge(old, summary).to_dict())
+
+    # ---------------------------------------------------------------- caméra
+    def _camera_event(self, state: str, reason: str, recorder=None) -> None:
+        """Change l'état de la caméra, prévient l'interface et les extensions."""
+        message = CAMERA_MESSAGES[reason]
+        self.camera_state, self.camera_message = state, (message if state != "ok" else "")
+        level = "info" if state == "ok" else "warn"
+        kind = {"ok": "camera_back", "blocked": "camera_blocked"}.get(state, "camera_lost")
+        self._alert_seq += 1
+        self._recent_alerts.append({"id": self._alert_seq, "time": time.time(), "kind": kind,
+                                    "level": level, "message": message})
+        if recorder is not None:
+            recorder.add_events([Alert(kind, level, message)])
+        if self.sound_enabled and state != "ok":
+            sound.play("warn", self.volume)
+        if self.on_camera:
+            self.on_camera(state, message)
+
+    def _open_with_patience(self, wait_s: float) -> cv2.VideoCapture | None:
+        """Ouvre la caméra, en réessayant pendant `wait_s` (elle peut tarder à être prête)."""
+        deadline = time.monotonic() + wait_s
+        while True:
+            cap = open_camera(self.camera)
+            if cap is not None or time.monotonic() >= deadline or self._stop.wait(1.0):
+                return cap
+
+    def _reconnect(self, cap, reason: str, recorder) -> cv2.VideoCapture | None:
+        """Caméra perdue ou figée : prévient, puis réessaie jusqu'au retour ou à l'arrêt."""
+        if cap is not None:
+            cap.release()
+        self._camera_event("lost", reason, recorder)
+        attempt = 0
+        while not self._stop.wait(RECONNECT_DELAYS_S[min(attempt, len(RECONNECT_DELAYS_S) - 1)]):
+            attempt += 1
+            cap = open_camera(self.camera)
+            if cap is not None:
+                self._camera_event("ok", "ok", recorder)
+                return cap
+        return None
 
     # ---------------------------------------------------------------- boucle
     def _say(self, msg: str) -> None:
@@ -250,7 +360,10 @@ class Engine:
                 hands.ready()
 
             self._say("Ouverture de la caméra…")
-            cap = open_camera(self.camera)
+            self.camera_state, self.camera_message = "ok", ""
+            cap = self._open_with_patience(START_WAIT_S)
+            if self._stop.is_set():
+                return
             if cap is None:
                 raise RuntimeError(
                     f"Caméra {self.camera} inaccessible. Vérifiez qu'aucune autre application "
@@ -265,22 +378,36 @@ class Engine:
             self.running = True
             self._say("")
             t_start = time.monotonic()
-            fails = 0
             last = t_start
             portrait: Portrait | None = None
             self.portrait_key = None
+            watch = CameraWatch()
 
             while not self._stop.is_set():
                 ok, frame = cap.read()
-                if not ok:
-                    fails += 1
-                    if fails > 30:
-                        raise RuntimeError("Le flux de la caméra s'est interrompu.")
-                    time.sleep(0.03)
-                    continue
-                fails = 0
-                frame = cv2.flip(frame, 1)  # effet miroir, plus naturel
                 now = time.monotonic()
+                problem = None
+                if not ok:
+                    if not watch.read_failed(now):
+                        time.sleep(0.03)
+                        continue
+                    problem = "lost"
+                else:
+                    problem = watch.frame(now, frame)
+                if problem in ("lost", "frozen"):
+                    lost_at = now
+                    cap = self._reconnect(cap, problem, recorder)
+                    if cap is None:
+                        break                       # arrêt demandé pendant la coupure
+                    watch.reset()
+                    if time.monotonic() - lost_at >= RECALIBRATE_AFTER_S:
+                        analyzer.recalibrate()
+                    continue
+                if problem == "blocked" and self.camera_state != "blocked":
+                    self._camera_event("blocked", "blocked", recorder)
+                elif problem is None and self.camera_state == "blocked":
+                    self._camera_event("ok", "ok", recorder)
+                frame = cv2.flip(frame, 1)  # effet miroir, plus naturel
                 if self.portrait_key is None:
                     mode = "mp" if cnn is None else "cnnp" if cnn.personal else "cnn"
                     portrait = self._load_portrait(frame, mode)

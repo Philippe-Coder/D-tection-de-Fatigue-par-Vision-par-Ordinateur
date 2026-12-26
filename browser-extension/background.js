@@ -50,6 +50,12 @@ function render(status) {
     return;
   }
   const score = Math.round(status.vigilance);
+  if (status.state === 'CAMERA') {
+    // Caméra perdue ou masquée : surveillance interrompue, jamais de score.
+    badge('✕', COLORS.danger);
+    chrome.action.setTitle({ title: `Fatigue Guard — ${status.state_label} : surveillance interrompue` });
+    return;
+  }
   if (status.state === 'CALIBRATION') badge('…', COLORS.info);
   else if (status.state === 'ABSENT') badge('–', COLORS.idle);
   else {

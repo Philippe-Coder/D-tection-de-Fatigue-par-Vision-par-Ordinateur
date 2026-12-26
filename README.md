@@ -129,8 +129,10 @@ git clone https://github.com/Philippe-Coder/D-tection-de-Fatigue-par-Vision-par-
 cd D-tection-de-Fatigue-par-Vision-par-Ordinateur
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install -e .
+pip install -e . -c requirements/constraints.txt
 ```
+
+`requirements/constraints.txt` fixe les versions exactes avec lesquelles Fatigue Guard est testé et construit. Sans lui, pip prend les dernières versions disponibles, qui peuvent se comporter autrement.
 
 Sous Linux ou macOS : `python3 -m venv .venv && source .venv/bin/activate && pip install -e .`
 
@@ -328,7 +330,7 @@ tests/             tests du cœur d'analyse (sans caméra)
 Prérequis : l'environnement de développement (`.venv`) et [Inno Setup 7](https://jrsoftware.org/isinfo.php), installé normalement ou en version portable dans `.tools\InnoSetup`.
 
 ```powershell
-pip install pyinstaller
+pip install pyinstaller -c requirements/constraints.txt
 powershell -ExecutionPolicy Bypass -File packaging\build.ps1
 ```
 
@@ -338,18 +340,48 @@ Le dossier installé contient deux exécutables qui partagent les mêmes bibliot
 - `FatigueGuard.exe`, l'application, sans console ; ses messages vont dans `~/.fatigue_guard/logs/app.log` ;
 - `fatigue-guard.exe`, la ligne de commande.
 
+### Publication automatique (GitHub Actions)
+
+Les releases ne se construisent plus à la main. Pousser un tag suffit :
+
+1. mettre la nouvelle version dans `fatigue_guard/__init__.py`, `pyproject.toml`, `vscode-extension/package.json` et `browser-extension/manifest.json` ;
+2. écrire les nouveautés dans `packaging/release-notes/vX.Y.Z.md` ;
+3. `git tag -a vX.Y.Z -m "Fatigue Guard X.Y.Z"` puis `git push origin vX.Y.Z`.
+
+Le workflow [`release.yml`](.github/workflows/release.yml) fait alors tout, sur un Windows propre de GitHub :
+- il vérifie que le tag et les quatre versions concordent et que les notes existent ;
+- il refuse de continuer si la release existe déjà, car **une release publiée n'est jamais remplacée** ;
+- il lance l'analyse statique et tous les tests ;
+- il installe Inno Setup 7.1.1 depuis sa source officielle, après en avoir vérifié l'empreinte ;
+- il construit l'installateur, lance son autotest, puis l'extension VS Code et le zip navigateur ;
+- il publie la release avec ses quatre fichiers, les notes et l'empreinte de l'installateur.
+
+**Répétition** : avant une vraie publication, onglet *Actions → Release → Run workflow*. Le workflow fait tout sauf publier, et les fichiers construits restent téléchargeables 7 jours dans les résultats du workflow.
+
+Toutes les versions (Python, bibliothèques, outils) viennent de `requirements/constraints.txt`. Les actions GitHub sont fixées sur l'empreinte exacte de leur version.
+
 ## Tests
 
 ```powershell
-pip install -e ".[dev]"
+pip install -e ".[dev]" -c requirements/constraints.txt
 pytest
 ```
+
+Les mêmes tests tournent automatiquement sur GitHub ([`tests.yml`](.github/workflows/tests.yml)) à chaque modification poussée sur `main` et à chaque pull request.
 
 Les tests simulent des scénarios complets (clignements normaux, micro-sommeil, bâillements, parole, regard détourné, absence, hochements de tête, coup d'œil au clavier, téléphone en main, bâillement caché, main au menton, lunettes de soleil…) avec une horloge virtuelle. L'interface est aussi testée hors écran : alarme et acquittement, pause et reprise, réglages enregistrés, mode discret, mini-fenêtre, graphiques de l'historique et bandeau de qualité. La qualité d'image est testée sur des images synthétiques : sombre, contre-jour, floue, visage lointain.
 
 ## Dépannage
 
-- **Caméra inaccessible** : fermez les autres applications qui l'utilisent et autorisez l'accès dans *Paramètres → Confidentialité → Caméra*. Essayez `--camera 1`.
+- **Caméra inaccessible** : fermez les autres applications qui l'utilisent et autorisez l'accès dans *Paramètres → Confidentialité → Caméra*. Essayez `--camera 1`. Au démarrage, Fatigue Guard attend jusqu'à 8 s que la caméra soit prête, par exemple à l'ouverture de session.
+- **Caméra perdue en cours de session** : la surveillance ne s'arrête jamais en silence. Une caméra débranchée, prise par une autre application, qui envoie une image figée ou qui ne répond plus après une mise en veille déclenche :
+  - une notification Windows, même fenêtre cachée ;
+  - un son ;
+  - un bandeau rouge sur l'accueil ;
+  - l'état « Caméra perdue » dans VS Code et le navigateur.
+
+  Fatigue Guard réessaie seul toutes les quelques secondes et reprend dès que l'image revient. Il recalibre si la coupure a duré plus d'une minute.
+- **« Caméra masquée »** : l'image est noire. Le cache de protection de la caméra est probablement fermé.
 - **`pip install` échoue** : vérifiez que vous utilisez un Python officiel (`py -0p`), pas celui de MSYS2 ou du Microsoft Store.
 - **Fausses alertes** : cliquez sur *Recalibrer* en regardant l'écran normalement, et vérifiez que votre visage est bien éclairé.
 - **Port occupé** : lancez avec `--port 8766` et reportez ce port dans le réglage `fatigueGuard.port` de VS Code.
