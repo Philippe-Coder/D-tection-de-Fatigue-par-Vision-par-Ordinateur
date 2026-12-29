@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 import pytest
 
-from fatigue_guard import storage
+from fatigue_guard import quality, storage
 from fatigue_guard.quality import ISSUES, QualityMonitor, measure
 
 H, W = 480, 640
@@ -18,18 +18,25 @@ def face_landmarks(x0=0.38, x1=0.62, y0=0.25, y1=0.75) -> np.ndarray:
     return np.stack([xs.ravel(), ys.ravel(), np.zeros(xs.size)], axis=1).astype(np.float32)
 
 
-def frame(face=120, background=120, sharp=True, lm=None) -> np.ndarray:
-    """Image en niveaux de gris : un visage texturé (net ou flou) sur un fond uni."""
-    img = np.full((H, W), background, np.uint8)
+def frame(face=120, background=120, sharp=True, lm=None, noise=0.0, seed=0) -> np.ndarray:
+    """Image en niveaux de gris : un visage (traits nets ou flous) sur un fond uni.
+
+    Les traits sont des détails de quelques pixels, comme un vrai visage ;
+    `noise` ajoute le bruit d'une caméra qui amplifie faute de lumière.
+    """
+    img = np.full((H, W), background, np.float32)
     lm = face_landmarks() if lm is None else lm
     x0, x1 = int(lm[:, 0].min() * W), int(lm[:, 0].max() * W)
     y0, y1 = int(lm[:, 1].min() * H), int(lm[:, 1].max() * H)
-    rng = np.random.default_rng(0)
-    tex = np.clip(face + rng.normal(0, 25, (y1 - y0, x1 - x0)), 0, 255).astype(np.uint8)
+    rng = np.random.default_rng(seed)
+    tex = cv2.GaussianBlur(rng.normal(0, 60, (y1 - y0, x1 - x0)).astype(np.float32), (0, 0), 1.5)
+    tex = face + tex
     if not sharp:
         tex = cv2.GaussianBlur(tex, (0, 0), 6)
     img[y0:y1, x0:x1] = tex
-    return img
+    if noise:
+        img += rng.normal(0, noise, img.shape)
+    return np.clip(img, 0, 255).astype(np.uint8)
 
 
 def run(monitor, seconds, img, lm, fps=25.0, t0=0.0):
@@ -48,11 +55,23 @@ def test_measure_separates_face_and_background():
     assert abs(m["width"] - 0.24) < 0.01
 
 
-def test_sharpness_detects_blur():
+def test_sharpness_detects_blur_and_is_not_fooled_by_noise():
     lm = face_landmarks()
     sharp = measure(frame(sharp=True), lm)["sharpness"]
     blurred = measure(frame(sharp=False), lm)["sharpness"]
-    assert sharp > 20 > 12 > blurred
+    noisy = measure(frame(sharp=True, noise=12), lm)["sharpness"]
+    assert blurred < 0.75 * sharp
+    # L'ancienne mesure (variance du laplacien) montait avec le bruit : une image
+    # floue et bruitée passait pour nette. La nouvelle reste stable.
+    assert abs(noisy - sharp) < 0.25 * sharp
+
+
+def test_noise_is_measured_the_same_for_any_skin_tone():
+    lm = face_landmarks()
+    light_skin = measure(frame(face=170), lm)["noise"]
+    dark_skin = measure(frame(face=60), lm)["noise"]
+    assert light_skin < 1.5 and dark_skin < 1.5
+    assert measure(frame(face=60, noise=10), lm)["noise"] > quality.NOISE_DARK[0]
 
 
 # ------------------------------------------------------------------ moniteur
@@ -62,41 +81,76 @@ def test_good_image_has_no_issue():
     assert q.issue is None
 
 
+def test_well_lit_dark_skin_is_never_flagged():
+    """Biais corrigé : visage à peau foncée bien éclairé, seul ou devant un mur clair."""
+    lm = face_landmarks()
+    for background in (90, 230):
+        q = QualityMonitor()
+        run(q, 15, frame(face=60, background=background), lm)
+        assert q.issue is None, background
+        assert not q.denoise and not q.degraded
+
+
 def test_dark_room_is_reported_only_when_it_lasts():
     q = QualityMonitor()
     lm = face_landmarks()
-    dark = frame(face=35, background=30)
+    dark = frame(face=50, background=40, noise=10)      # gain élevé : image bruitée
     run(q, 5.0, dark, lm)
     assert q.issue is None                      # moins de 6 s : pas encore signalé
+    assert q.denoise                            # mais l'image est déjà débruitée
     run(q, 1.5, dark, lm, t0=5.5)
     assert q.issue.code == "dark"
-    assert "lumière" in q.issue.advice
+    assert "lumière" in q.issue.advice and q.degraded
 
 
 def test_issue_clears_with_hysteresis():
     q = QualityMonitor()
     lm = face_landmarks()
-    t = run(q, 7, frame(face=35, background=30), lm)
+    t = run(q, 7, frame(face=50, background=40, noise=10), lm)
     assert q.issue.code == "dark"
-    t = run(q, 5, frame(face=66, background=66), lm, t0=t)  # entre les deux seuils
+    t = run(q, 5, frame(face=50, background=40, noise=5.5), lm, t0=t)   # entre les deux seuils
     assert q.issue.code == "dark"
     run(q, 3.5, frame(face=110, background=110), lm, t0=t)
     assert q.issue is None
 
 
-def test_backlight_overexposure_far_blur_and_slow_camera():
+def test_darkening_is_judged_against_the_persons_own_face():
+    """Sans bruit (caméra qui lisse l'image), un visage qui s'assombrit nettement est signalé."""
+    q = QualityMonitor()
+    lm = face_landmarks()
+    t = run(q, 10, frame(face=120, background=100), lm)          # repère : visage habituel
+    run(q, 7, frame(face=40, background=35), lm, t0=t)
+    assert q.issue is not None and q.issue.code == "dark"
+
+
+def test_backlight_needs_a_face_darker_than_usual():
+    lm = face_landmarks()
+    q = QualityMonitor()
+    t = run(q, 10, frame(face=120, background=120), lm)          # repère
+    run(q, 7, frame(face=45, background=235), lm, t0=t)          # fenêtre derrière soi
+    assert q.issue is not None and q.issue.code == "backlight"
+    q = QualityMonitor()                                         # sans repère : cas extrême
+    run(q, 7, frame(face=20, background=240), lm)
+    assert q.issue is not None and q.issue.code == "backlight"
+
+
+def test_overexposure_far_blur_and_slow_camera():
+    lm = face_landmarks()
     cases = {
-        "backlight": (frame(face=90, background=235), face_landmarks(), 25.0),
-        "bright": (frame(face=240, background=200), face_landmarks(), 25.0),
-        "far": (frame(lm=face_landmarks(0.46, 0.54, 0.4, 0.6)),
-                face_landmarks(0.46, 0.54, 0.4, 0.6), 25.0),
-        "blurry": (frame(sharp=False), face_landmarks(), 25.0),
-        "slow": (frame(), face_landmarks(), 5.0),
+        "bright": (frame(face=250, background=200), lm, 25.0),
+        "far": (frame(lm=face_landmarks(0.47, 0.53, 0.42, 0.58)),
+                face_landmarks(0.47, 0.53, 0.42, 0.58), 25.0),
+        "slow": (frame(), lm, 5.0),
     }
-    for code, (img, lm, fps) in cases.items():
+    for code, (img, points, fps) in cases.items():
         q = QualityMonitor()
-        run(q, 7, img, lm, fps=fps)
+        run(q, 7, img, points, fps=fps)
         assert q.issue is not None and q.issue.code == code, code
+    # Flou : par rapport à la netteté habituelle de la personne.
+    q = QualityMonitor()
+    t = run(q, 10, frame(), lm)
+    run(q, 7, frame(sharp=False), lm, t0=t)
+    assert q.issue is not None and q.issue.code == "blurry" and q.degraded
 
 
 def test_without_face_only_darkness_is_judged():
@@ -110,7 +164,7 @@ def test_without_face_only_darkness_is_judged():
 
 def test_most_important_issue_wins():
     q = QualityMonitor()
-    run(q, 7, frame(face=35, background=30), face_landmarks(), fps=5.0)
+    run(q, 7, frame(face=50, background=40, noise=10), face_landmarks(), fps=5.0)
     assert q.active == {"dark", "slow"}
     assert q.issue.code == "dark"
 

@@ -85,6 +85,8 @@ NOD_EYES_CLOSED = 0.6    # part des images « yeux fermés » pendant la chute
 NOD_REST_S = 2.0         # fenêtre du niveau de repos
 NOD_REST_BACK_DEG = 8.0  # au repos, la tête ne doit pas être basculée en arrière
 NOD_REPEAT_S = 120.0     # deux hochements en 2 min : alarme
+NOD_DEDUP_S = 3.0        # un hochement vu par deux détecteurs n'est compté qu'une fois
+BLINK_MIN_FPS = 12.0     # en dessous, la durée des clignements n'est pas mesurable
 # Yeux invisibles (lunettes de soleil) : on reconnaît le hochement à sa forme.
 # La tête tombe, puis se relève en sursaut, nettement plus vite ; un coup d'œil
 # au tableau de bord descend et remonte à la même vitesse.
@@ -225,6 +227,8 @@ class Snapshot:
     nods: int = 0              # hochements de somnolence sur 5 min
     phone: bool = False        # téléphone visible en ce moment
     eyes_hidden: bool = False  # lunettes de soleil : yeux non surveillés
+    eyes_degraded: bool = False  # image difficile : renfort par les mouvements de la tête
+    blinks_measurable: bool = True  # caméra assez rapide pour mesurer les clignements
     hand_mouth: bool = False   # main devant la bouche en ce moment
     eye_open: float = 1.0
     mouth_open: float = 0.0
@@ -327,6 +331,9 @@ class FatigueAnalyzer:
         self._yawn_counted = False
         self._head_down = _Sustained(0.4)
         self._nod = NodDetector()
+        self._nod_shape = NodDetector()   # yeux ignorés : renfort quand l'image est difficile
+        self._last_nod_t = -1e9
+        self._frame_dt: float | None = None
         self._phone = _Sustained(PHONE_GRACE_S)
         self._away = _Sustained(0.4)
         self._absent = _Sustained(0.0)
@@ -456,6 +463,10 @@ class FatigueAnalyzer:
             self.t0 = t
         dt = 0.0 if self.last_t is None else min(MAX_DT, max(0.0, t - self.last_t))
         self.last_t = t
+        if dt > 0:
+            # Intervalle moyen entre deux images : sert à savoir si les clignements
+            # (100 à 400 ms) sont mesurables.
+            self._frame_dt = dt if self._frame_dt is None else 0.95 * self._frame_dt + 0.05 * dt
         p = self.profile
         alerts: list[Alert] = []
         present = m is not None
@@ -647,7 +658,21 @@ class FatigueAnalyzer:
                                 {"pitch": round(pitch, 1)})
 
             # --- Hochement : la tête pique du nez, yeux fermés, puis se redresse.
-            if self._nod.update(t, pitch, None if blind else self._eye_is_closed, roll):
+            nodded = self._nod.update(t, pitch, None if blind else self._eye_is_closed, roll)
+            # Image difficile (sombre, floue, visage loin) : la lecture des yeux rate
+            # des fermetures, elle ne crée presque pas de fausses alarmes (mesuré).
+            # On garde donc les règles des yeux, et l'on ajoute en renfort le
+            # hochement reconnu à sa seule forme (chute puis sursaut), comme avec
+            # des lunettes de soleil.
+            by_shape = self._nod_shape.update(t, pitch, None, roll)
+            if by_shape and m.eyes_degraded and not blind:
+                nodded = True
+            if nodded and t - self._last_nod_t < NOD_DEDUP_S:
+                nodded = False                  # le même hochement, vu par les deux détecteurs
+            if nodded:
+                self._last_nod_t = t
+            snap.eyes_degraded = m.eyes_degraded and not blind
+            if nodded:
                 self._nods.append(t)
                 self._last_risk_t = t
                 repeated = sum(1 for x in self._nods if t - x <= NOD_REPEAT_S) >= 2
@@ -791,11 +816,16 @@ class FatigueAnalyzer:
 
         # ---------------------------------------------------- score fatigue
         slow_blink, rare_blink = self._comfort()
+        # Caméra lente (moins de 12 images/s) : un clignement de 100 ms tombe entre
+        # deux images, ou paraît plus long qu'il n'est. Durée et fréquence des
+        # clignements ne comptent alors plus ; les fermetures longues, si.
+        blinks_measurable = self._frame_dt is None or self._frame_dt <= 1.0 / BLINK_MIN_FPS
+        snap.blinks_measurable = blinks_measurable
         if self.calibrated:
             raw = (
                 0.40 * _clip01((perclos - 0.06) / 0.24)
                 + 0.20 * _clip01(len(self._yawns) / 4.0)
-                + 0.15 * _clip01((blink_dur - slow_blink) / 0.25)
+                + (0.15 * _clip01((blink_dur - slow_blink) / 0.25) if blinks_measurable else 0.0)
                 + 0.20 * _clip01(len(self._nods) / 2.0)
                 + 0.30 * _clip01(len(self._long_closures) / 2.0)
             )
@@ -810,7 +840,8 @@ class FatigueAnalyzer:
             if perclos > 0.18 and present_time > 20.0:
                 self._alert(alerts, t, "perclos", "warn",
                             f"Yeux fermés {perclos * 100:.0f} % du temps — signe net de fatigue.")
-            if p.eye_strain and present_time > 50.0 and 0 < blink_rate < rare_blink:
+            if (p.eye_strain and blinks_measurable and present_time > 50.0
+                    and 0 < blink_rate < rare_blink):
                 self._alert(alerts, t, "low_blink", "info",
                             "Vous clignez peu des yeux — pensez à cligner et à regarder au loin.")
             if p.break_min > 0 and self._present_since is not None \

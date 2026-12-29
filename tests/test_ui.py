@@ -241,6 +241,12 @@ def test_image_check_reports_light_and_framing():
     assert assess(shape, face(0.5, 0.5, 0.3), lit) == {
         "face": True, "light": "ok", "framing": "ok", "brightness": 140.0}
     assert assess(shape, face(0.5, 0.5, 0.3), dark)["light"] == "dark"
+    # Peau foncée bien éclairée (visage ~70) : jamais « trop sombre ». L'ancienne
+    # règle (moyenne < 70) l'aurait signalé.
+    dark_skin = np.full((480, 640), 66, np.uint8)
+    assert assess(shape, face(0.5, 0.5, 0.3), dark_skin)["light"] == "ok"
+    noisy = np.clip(np.random.default_rng(0).normal(80, 12, (480, 640)), 0, 255).astype(np.uint8)
+    assert assess(shape, face(0.5, 0.5, 0.3), noisy)["light"] == "dark"   # gain élevé : vraie pénombre
     assert assess(shape, face(0.5, 0.5, 0.08), lit)["framing"] == "far"
     assert assess(shape, face(0.5, 0.5, 0.7), lit)["framing"] == "close"
     assert assess(shape, face(0.15, 0.5, 0.25), lit)["framing"] == "off"

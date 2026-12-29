@@ -40,6 +40,7 @@ class FaceMetrics:
     jaw: float = 0.0       # distance nez-menton / écart des yeux : monte quand la mâchoire s'abaisse
     # Renseignés par le moteur à partir de l'image (voir quality.py et objects.py) :
     eyes_hidden: bool = False          # lunettes de soleil : l'état des yeux est illisible
+    eyes_degraded: bool = False        # image sombre, floue ou visage loin : yeux moins lisibles
     hand_mouth: bool | None = None     # main devant la bouche (None = non recherché)
 
 

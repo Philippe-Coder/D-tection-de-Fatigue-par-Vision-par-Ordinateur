@@ -76,7 +76,7 @@ jobs:
 
       - name: Analyse statique et tests
         run: |
-          python -m pyflakes fatigue_guard tests packaging
+          python -m pyflakes fatigue_guard tests packaging benchmarks
           if ($LASTEXITCODE -ne 0) { exit 1 }
           python -m pytest -q
 

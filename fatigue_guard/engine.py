@@ -17,7 +17,7 @@ from .config import Profile, get_profile
 from .detector import Face, FaceDetector
 from .eye_cnn import EyeStateCNN, eye_images
 from .features import metrics_from_face
-from .quality import QualityMonitor
+from .quality import QualityMonitor, denoise
 from . import storage
 from .learning.portrait import Portrait, camera_key, merge
 from .storage import SessionRecorder
@@ -433,7 +433,10 @@ class Engine:
                     self._recalibrate.clear()
                     analyzer.recalibrate()
 
-                rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                # Image bruitée (peu de lumière) : réduction de bruit avant l'analyse.
+                # La vidéo affichée reste l'image d'origine.
+                analysed = denoise(frame) if self.quality.denoise else frame
+                rgb = cv2.cvtColor(analysed, cv2.COLOR_BGR2RGB)
                 faces = detector.detect(rgb, int((now - t_start) * 1000))
                 face = faces[0] if faces else None
                 metrics = None
@@ -445,7 +448,7 @@ class Engine:
                                "mouth": metrics.mouth_open, "pitch_raw": metrics.pitch,
                                "yaw_raw": metrics.yaw, "roll_raw": metrics.roll,
                                "gaze_h": metrics.gaze_h, "distance_cm": metrics.distance_cm}
-                    images = (eye_images(frame, face.landmarks)
+                    images = (eye_images(analysed, face.landmarks)
                               if cnn is not None or self.on_eyes is not None else [])
                     if cnn is not None and images:
                         p_closed = float(cnn.closed_probabilities(images).mean())
@@ -473,6 +476,7 @@ class Engine:
                     self.last_signals["eye_level"] = self.quality.metrics.get("eye_level")
                     self.last_signals["eye_spread"] = self.quality.metrics.get("eye_spread")
                     metrics.eyes_hidden = self.quality.sunglasses
+                    metrics.eyes_degraded = self.quality.degraded
                     if self.use_hands and hands.ready():
                         metrics.hand_mouth = hands.update(now, rgb, face.landmarks)
                     else:

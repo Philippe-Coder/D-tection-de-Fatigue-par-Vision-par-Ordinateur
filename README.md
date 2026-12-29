@@ -43,6 +43,21 @@ Ces signaux sont combinés en un **score de vigilance de 0 à 100** et un état 
 | Étude / concentration | `etude` | signale quand l'attention quitte le support, dont le téléphone après 8 s |
 | Examen | `examen` | regard hors écran, absence, présence d'une autre personne, téléphone visible 2 s |
 
+### Images difficiles : pénombre, flou, contre-jour
+
+Fatigue Guard est conçu pour fonctionner aussi bien pour toutes les couleurs de peau. Chaque règle ci-dessous a été mesurée sur 480 visages publics (FairFace), en majorité de personnes noires, avec des résultats séparés par teinte de peau mesurée. La méthode et tous les chiffres sont dans [`benchmarks/`](benchmarks/README.md).
+
+- **La lumière n'est jamais jugée sur la luminosité du visage**, qui dépend de la peau autant que de l'éclairage. L'ancienne règle signalait « image trop sombre » pour 32 % des visages à peau foncée en lumière normale, et « contre-jour » pour 100 % de ceux placés devant un mur clair. Désormais :
+  - l'obscurité se juge sur le **bruit** de l'image : la caméra amplifie quand la lumière manque, quelle que soit la peau ;
+  - le contre-jour et le flou se jugent **par rapport à vous** : votre visage devient nettement plus sombre ou moins net qu'en début de session ;
+  - la surexposition se juge sur la part de pixels saturés.
+
+  Résultat mesuré, en lumière normale : 0 % de faux « trop sombre » et 0 % de faux « contre-jour », pour toutes les teintes.
+- **Réduction de bruit dans la pénombre** : dès que l'image est bruitée, une réduction de bruit légère (0,5 ms) est appliquée avant l'analyse. La vidéo affichée reste l'image d'origine. Dans le noir (lumière ÷16), le visage est trouvé 80 % du temps au lieu de 57 % pour les peaux foncées. Un éclaircissement de l'image a été testé et écarté : il faisait pire.
+- **Mode dégradé** : quand l'image est sombre, floue ou le visage trop loin, la lecture des yeux devient moins fiable. Elle manque surtout des fermetures, et ne crée presque pas de fausses alarmes. Les règles des yeux restent donc actives, et la détection des hochements par la seule forme du mouvement (chute puis sursaut) s'y ajoute en renfort. Le bandeau le dit.
+- **Caméra lente** : sous 12 images par seconde, un clignement de 100 ms peut tomber entre deux images. La durée et la fréquence des clignements ne comptent alors plus dans le score de fatigue ; les fermetures longues, si.
+- **Limite connue** : faute de photos libres de personnes à peau foncée aux yeux fermés, la détection des **fermetures** n'a pas encore pu être mesurée pour ces teintes. Le test guidé (`fatigue-guard evaluate`) le permet sur vous.
+
 ### Lunettes de soleil et main devant la bouche
 
 - **Lunettes de soleil** : derrière des verres teintés, MediaPipe croit les yeux ouverts, si bien qu'un endormissement passerait inaperçu. Fatigue Guard compare la zone des yeux à la peau du visage : un œil nu, même sombre, garde du contraste (blanc de l'œil, iris, cils), alors qu'un verre teinté est sombre **et** uniforme. Au bout de 2 s, un bandeau prévient que les yeux ne sont plus surveillés. Les règles des yeux sont alors suspendues, et les hochements sont reconnus à leur forme : la tête tombe, puis se relève en sursaut. Quand on retire les lunettes, la référence des yeux est reprise en 3 s si la calibration avait été faite avec. La bascule n'a jamais lieu pendant une fermeture des yeux en cours, pour ne jamais couper une alarme. Sur des photos publiques, 24 paires de lunettes sombres sont reconnues et il n'y a aucun faux positif sur 105 visages (yeux nus, yeux fermés, lunettes de vue, mains sur le visage). Les verres miroir, qui reflètent la scène, ne sont pas reconnus.
@@ -182,7 +197,7 @@ Raccourcis : `Ctrl+1` à `Ctrl+4` pour changer de page.
 - **Pause guidée 20-20-20** : proposée quand vous travaillez depuis longtemps ; 20 s à regarder au loin, avec compte à rebours.
 - **Mini-fenêtre** : petite fenêtre toujours visible, déplaçable, avec votre score et votre état.
 - **Mode discret** : la vidéo n'est jamais affichée, l'analyse continue normalement.
-- **Qualité de l'image** : si un problème dure plus de quelques secondes, un bandeau l'explique avec un conseil concret. Les problèmes détectés sont une pièce trop sombre, le contre-jour, un visage surexposé, trop loin ou flou, et une caméra trop lente. Le bandeau disparaît dès que c'est corrigé. Fenêtre cachée, vous recevez une notification, une seule fois par problème. Le message est aussi transmis aux extensions.
+- **Qualité de l'image** : si un problème dure plus de quelques secondes, un bandeau l'explique avec un conseil concret. Les problèmes détectés sont une pièce trop sombre, le contre-jour, un visage surexposé, trop loin ou flou, et une caméra trop lente. Le bandeau disparaît dès que c'est corrigé. Fenêtre cachée, vous recevez une notification, une seule fois par problème. Le message est aussi transmis aux extensions. Voir [Images difficiles](#images-difficiles--pénombre-flou-contre-jour) pour la manière dont ces problèmes sont jugés.
 - **Tendances** : l'historique montre vos journées les plus difficiles et les heures où la fatigue apparaît, pour placer vos pauses au bon moment. Survolez une colonne, ou parcourez-les avec les flèches du clavier, pour voir le détail.
 - **Thème clair ou sombre** : par défaut, il suit le mode de Windows, y compris quand celui-ci change. Les deux palettes respectent un contraste d'au moins 4,5:1 (norme WCAG AA), et l'état est toujours écrit en toutes lettres, jamais signalé par la couleur seule.
 
@@ -283,7 +298,8 @@ fatigue_guard/
 ├── eye_cnn.py     CNN d'état des yeux, inférence ONNX via OpenCV
 ├── analyzer.py    analyse temporelle, score de vigilance, alertes
 ├── engine.py      boucle caméra dans un thread dédié
-├── quality.py     qualité de l'image : lunettes de soleil, éclairage, contre-jour, flou, distance, fluidité
+├── quality.py     qualité de l'image sans biais de teinte : bruit, contre-jour et flou relatifs,
+│                  réduction de bruit, lunettes de soleil, distance, fluidité
 ├── objects.py     téléphone (Object Detector, EfficientDet-Lite0) et main devant la bouche (Hand Landmarker)
 ├── alerts.py      sons d'alerte (volume, boucle d'alarme)
 ├── settings.py    réglages de l'utilisateur (JSON)
@@ -313,6 +329,7 @@ packaging/         installateur Windows
 vscode-extension/  extension VS Code
 browser-extension/ extension Chrome / Edge (Manifest V3)
 tests/             tests du cœur d'analyse (sans caméra)
+benchmarks/        banc de robustesse de l'image, par teinte de peau (photos publiques)
 ```
 
 | Brique | Choix | Raison |

@@ -44,7 +44,7 @@ jobs:
           key: mediapipe-models-${{ hashFiles('fatigue_guard/detector.py', 'fatigue_guard/objects.py') }}
 
       - name: Analyse statique
-        run: python -m pyflakes fatigue_guard tests packaging
+        run: python -m pyflakes fatigue_guard tests packaging benchmarks
 
       - name: Syntaxe des extensions
         run: |
