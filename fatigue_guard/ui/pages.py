@@ -174,6 +174,105 @@ class SelfReport(QtWidgets.QFrame):
         self.answered.emit(value)
 
 
+# Rien à dire quand la précision est complète (le cas normal) : seules les limites s'affichent.
+PEOPLE_TIER_TEXT = {"complete": "", "reduite": "précision réduite", "loin": "trop loin"}
+
+
+class PeoplePanel(Card):
+    """Mode supervision : une ligne par personne suivie, chacune surveillée séparément."""
+
+    toggled = QtCore.Signal(int, bool)     # surveiller ou non cette personne
+    selected = QtCore.Signal(int)          # l'afficher en grand
+    renamed = QtCore.Signal(int, str)
+
+    def __init__(self, parent=None):
+        super().__init__("Personnes", "eye", parent=parent)
+        self.empty = label("Recherche des visages…", "small", wrap=True)
+        self.body.addWidget(self.empty)
+        inner = QtWidgets.QWidget()
+        self._list = QtWidgets.QVBoxLayout(inner)
+        self._list.setContentsMargins(0, 0, 0, 0)
+        self._list.setSpacing(2)
+        self._list.addStretch(1)
+        scroll = QtWidgets.QScrollArea()            # jusqu'à 12 personnes : la liste défile
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        scroll.setWidget(inner)
+        scroll.setMinimumHeight(110)                # au moins deux personnes visibles
+        self.body.addWidget(scroll, 1)
+        self._rows: dict[int, dict] = {}
+        self.hide()
+
+    def _make_row(self, person_id: int) -> dict:
+        row = QtWidgets.QWidget()
+        lay = QtWidgets.QHBoxLayout(row)
+        lay.setContentsMargins(0, 3, 0, 3)
+        lay.setSpacing(8)
+        check = QtWidgets.QCheckBox()
+        check.setCursor(Qt.PointingHandCursor)
+        check.setToolTip("Surveiller cette personne")
+        check.toggled.connect(lambda on, i=person_id: self.toggled.emit(i, on))
+        lay.addWidget(check)
+        texts = QtWidgets.QVBoxLayout()
+        texts.setSpacing(0)
+        name = label("", "rowTitle")
+        state = label("", "small")
+        texts.addWidget(name)
+        texts.addWidget(state)
+        lay.addLayout(texts, 1)
+        show = QtWidgets.QPushButton("Afficher")
+        show.setObjectName("link")
+        show.setCursor(Qt.PointingHandCursor)
+        show.setToolTip("Afficher cette personne en grand")
+        show.clicked.connect(lambda _=False, i=person_id: self.selected.emit(i))
+        lay.addWidget(show)
+        rename = QtWidgets.QPushButton("Renommer")
+        rename.setObjectName("link")
+        rename.setCursor(Qt.PointingHandCursor)
+        rename.clicked.connect(lambda _=False, i=person_id: self._ask_name(i))
+        lay.addWidget(rename)
+        # Hauteur naturelle fixe : la liste défile au lieu d'écraser les lignes.
+        row.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Fixed)
+        self._list.insertWidget(self._list.count() - 1, row)   # avant l'espace final
+        return {"row": row, "check": check, "name": name, "state": state}
+
+    def _ask_name(self, person_id: int) -> None:
+        current = self._rows[person_id]["name"].property("plain") or ""
+        text, ok = QtWidgets.QInputDialog.getText(self, "Renommer", "Nom affiché :", text=current)
+        if ok and text.strip():
+            self.renamed.emit(person_id, text.strip())
+
+    def set_people(self, people: list[dict]) -> None:
+        from .theme import STATE_COLORS
+
+        ids = {p["id"] for p in people}
+        for gone in [i for i in self._rows if i not in ids]:
+            r = self._rows.pop(gone)
+            self._list.removeWidget(r["row"])
+            r["row"].hide()
+            r["row"].deleteLater()
+        self.empty.setVisible(not people)
+        for p in people:
+            r = self._rows.get(p["id"]) or self._rows.setdefault(p["id"], self._make_row(p["id"]))
+            r["check"].blockSignals(True)
+            r["check"].setChecked(p["enabled"])
+            r["check"].blockSignals(False)
+            r["name"].setProperty("plain", p["name"])
+            r["name"].setText(p["name"] + ("  · affichée" if p["primary"] else ""))
+            if not p["enabled"]:
+                text, color = "Non surveillée", FAINT
+            elif not p["present"]:
+                text, color = "Absente du champ", MUTED
+            else:
+                score = "" if p["state"] == "CALIBRATION" else f" · {p['vigilance']:.0f} %"
+                tier_text = PEOPLE_TIER_TEXT.get(p["tier"], "")
+                text = f"{p['state_label']}{score}" + (f" · {tier_text}" if tier_text else "")
+                color = STATE_COLORS.get(p["state"], ACCENT)
+            r["state"].setText(text)
+            style(r["state"], "color: {fg};", fg=color)
+
+
 # =================================================================== Accueil
 class HomePage(Page):
     toggle_clicked = QtCore.Signal()
@@ -279,6 +378,10 @@ class HomePage(Page):
         cam.body.addWidget(self.video, 1)
         right.addWidget(cam, 3)
         self._video_on = True
+
+        # ---- plusieurs personnes (mode supervision)
+        self.people = PeoplePanel()
+        right.addWidget(self.people, 2)
 
         # ---- dernières alertes
         alerts = Card("Dernières alertes", "ringer")
@@ -749,6 +852,12 @@ class SettingsPage(Page):
             sec, "detect_phone", "Détecter le téléphone",
             "Signale un téléphone tenu devant la caméra (conduite, étude, examen). "
             "Sans effet en confort visuel.")
+        sec.body.addWidget(Separator())
+        self.mode = self._combo(
+            sec, "mode", "Personnes surveillées",
+            "« Plusieurs personnes » suit chaque visage séparément, même de loin (salle, "
+            "examen, poste de surveillance). Pris en compte au prochain démarrage.",
+            [("Une personne (vous)", "personnel"), ("Plusieurs personnes", "supervision")])
 
         # ---- alertes
         sec = self._section(col, "Alertes", "ringer")
@@ -951,6 +1060,7 @@ class SettingsPage(Page):
             self.learn.setChecked(s.learn_feedback)
             self.portrait.setChecked(s.learn_portrait)
             self.diagnostic.setChecked(s.diagnostic_log)
+            self.mode.setCurrentIndex(max(0, self.mode.findData(s.mode)))
             self.auto_stop.setChecked(s.alarm_auto_stop)
             self.sound.setChecked(s.sound)
             self.volume.setCurrentIndex(max(0, self.volume.findData(s.volume)))

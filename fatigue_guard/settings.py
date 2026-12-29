@@ -18,6 +18,7 @@ SETTINGS_PATH = DATA_DIR / "settings.json"
 VOLUMES = ("faible", "normal", "fort")
 NOTIFY_LEVELS = ("toutes", "importantes", "alarmes")
 THEMES = ("systeme", "sombre", "clair")
+MODES = ("personnel", "supervision")
 
 
 @dataclass
@@ -38,6 +39,7 @@ class Settings:
     learn_portrait: bool = True        # repères personnels appris d'une session à l'autre
     diagnostic_log: bool = False       # journal de diagnostic : chiffres de l'usage réel
     alarm_auto_stop: bool = True       # l'alarme s'arrête quand on rouvre les yeux
+    mode: str = "personnel"            # personnel (une personne) | supervision (plusieurs)
     pause_min: int = 15                # durée du bouton « Pause »
     theme: str = "systeme"             # systeme | sombre | clair
     onboarded: bool = False            # assistant de premier lancement terminé
@@ -46,6 +48,8 @@ class Settings:
         defaults = Settings()
         if self.theme not in THEMES:
             self.theme = defaults.theme
+        if self.mode not in MODES:
+            self.mode = defaults.mode
         if self.profile not in PROFILES:
             self.profile = defaults.profile
         if not isinstance(self.camera, int) or not 0 <= self.camera <= 9:

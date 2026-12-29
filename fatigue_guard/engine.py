@@ -4,6 +4,7 @@ from __future__ import annotations
 import sys
 import threading
 import time
+from dataclasses import replace
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
@@ -17,6 +18,8 @@ from .config import Profile, get_profile
 from .detector import Face, FaceDetector
 from .eye_cnn import EyeStateCNN, eye_images
 from .features import metrics_from_face
+from .people import (DETECT_EVERY_S, LOST_S, CropLandmarker, FaceSearch, PeopleTracker,
+                     box_from_landmarks)
 from .quality import QualityMonitor, denoise
 from . import storage
 from .learning.portrait import Portrait, camera_key, merge
@@ -55,6 +58,12 @@ BLACK_LEVEL = 8              # niveau maximal (sur 255) d'une image « noire »
 RECONNECT_DELAYS_S = (1.0, 2.0, 3.0, 5.0)   # puis toutes les 5 s
 START_WAIT_S = 8.0           # au démarrage (session Windows), la caméra peut tarder
 RECALIBRATE_AFTER_S = 60.0   # coupure plus longue : la personne a pu bouger
+# Plusieurs personnes (people.py) : image plus grande, pour garder lisibles les
+# visages lointains, et temps de calcul partagé entre les personnes.
+SUPERVISION_SIZE = (1280, 720)
+PEOPLE_FRAME_BUDGET_S = 0.09     # au plus ~90 ms de suivi par image (≥ 8 images/s)
+PEOPLE_MAX_PER_FRAME = 6
+
 CAMERA_MESSAGES = {
     "lost": "Caméra perdue : la surveillance est interrompue. Reconnexion en cours…",
     "frozen": "L'image de la caméra est figée : la surveillance est interrompue. "
@@ -100,13 +109,14 @@ class CameraWatch:
         return "frozen" if t - self._same_since >= FROZEN_S else None
 
 
-def open_camera(index: int) -> cv2.VideoCapture | None:
+def open_camera(index: int, size: tuple[int, int] = (640, 480)) -> cv2.VideoCapture | None:
+    """Ouvre la caméra ; `size` est demandée, la caméra donne ce qu'elle peut."""
     backends = [cv2.CAP_DSHOW, cv2.CAP_ANY] if sys.platform == "win32" else [cv2.CAP_ANY]
     for backend in backends:
         cap = cv2.VideoCapture(index, backend)
         if cap.isOpened():
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, size[0])
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, size[1])
             cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
             ok, _ = cap.read()
             if ok:
@@ -211,6 +221,14 @@ class Engine:
         # Journal de diagnostic (diagnostics.py) : chiffres seulement, activable en cours de route.
         self.diagnostic = False
         self._diag = None
+        # Mode : "personnel" (une personne, la plus proche) ou "supervision" (plusieurs
+        # personnes suivies et analysées séparément). Pris en compte au démarrage.
+        self.mode = "personnel"
+        self.people = PeopleTracker()
+        self.primary_id: int | None = None      # personne affichée en grand
+        self._search = None
+        self._last_search = -1e9
+        self._face_cost_s = 0.035               # coût mesuré du suivi d'une personne
 
         self.latest = Snapshot(profile=self.profile.key)
         self.last_signals: dict = {}   # signaux bruts de la dernière image (diagnostic)
@@ -266,6 +284,9 @@ class Engine:
         data["quality"] = issue.code if issue else ""
         data["quality_message"] = f"{issue.title} : {issue.advice}" if issue else ""
         data["camera"] = self.camera_state if self.running else "ok"
+        data["mode"] = self.mode
+        if self.mode == "supervision" and self.running:
+            data["people"] = self.people_status()
         if self.running and self.camera_state != "ok":
             # Ne jamais laisser croire que la surveillance continue : l'état
             # affiché par les extensions devient « Caméra perdue ».
@@ -295,6 +316,101 @@ class Engine:
             return
         old = Portrait.from_dict(storage.get_portrait(self.portrait_key))
         storage.save_portrait(self.portrait_key, merge(old, summary).to_dict())
+
+    # ------------------------------------------------------ plusieurs personnes
+    def _people_step(self, now: float, rgb: np.ndarray, analysed: np.ndarray, t_start: float,
+                     cnn) -> tuple[Snapshot, Face | None]:
+        """Une image en mode supervision : recherche, suivi à tour de rôle, analyse par personne."""
+        h, w = rgb.shape[:2]
+        tracker = self.people
+        if self._search is None:
+            self._say("Chargement de la détection des visages…")
+            self._search = FaceSearch(progress=self._say)
+            self._say("")
+        with self._lock:
+            if now - self._last_search >= DETECT_EVERY_S or not tracker.visible(now):
+                self._last_search = now
+                for k in tracker.update(now, self._search.find(rgb)):
+                    k.analyzer = FatigueAnalyzer(self.profile, self.tunings.get(self.profile.key))
+                    k.landmarker = CropLandmarker()
+            if self.primary_id not in tracker.tracks:
+                visible = tracker.visible(now)
+                self.primary_id = max(visible, key=lambda k: k.box.w).id if visible else None
+            budget = int(min(PEOPLE_MAX_PER_FRAME,
+                             max(1, PEOPLE_FRAME_BUDGET_S // max(self._face_cost_s, 1e-3))))
+            due = tracker.due(now, budget, self.primary_id)
+        n_visible = len(tracker.visible(now))
+        alerts = []
+        for k in due:
+            t0 = time.perf_counter()
+            face = k.landmarker.detect(rgb, k.box, int((now - t_start) * 1000))
+            metrics = None
+            if face is not None:
+                tracker.follow(k, now, box_from_landmarks(face.landmarks, w, h))
+                metrics = metrics_from_face(face.landmarks, face.blendshapes, face.matrix, w / h)
+                if cnn is not None:
+                    images = eye_images(analysed, face.landmarks)
+                    if images:
+                        p_closed = float(cnn.closed_probabilities(images).mean())
+                        metrics.eye_closed = 0.5 * metrics.eye_closed + 0.5 * p_closed
+                # Visage lointain : yeux moins lisibles, renfort par la tête (mesuré).
+                metrics.eyes_degraded = k.tier != "complete" or self.quality.degraded
+            k.face = face
+            k.snapshot = k.analyzer.update(now, metrics, n_visible, None)
+            k.last_update = now
+            for a in k.snapshot.alerts:
+                a.message = f"{k.name} — {a.message}"
+                a.data = {**a.data, "person": k.id}
+                alerts.append(a)
+            cost = time.perf_counter() - t0
+            self._face_cost_s = 0.9 * self._face_cost_s + 0.1 * cost
+        primary = tracker.tracks.get(self.primary_id) if self.primary_id is not None else None
+        if primary is not None and primary.snapshot is not None:
+            self.analyzer = primary.analyzer
+            snap = replace(primary.snapshot, alerts=alerts)
+            return snap, primary.face
+        return Snapshot(profile=self.profile.key, alerts=alerts, n_faces=n_visible), None
+
+    def people_status(self) -> list[dict]:
+        """État de chaque personne suivie, pour l'interface et les extensions."""
+        out = []
+        now = time.monotonic()
+        for k in sorted(self.people.tracks.values(), key=lambda k: k.id):
+            s = k.snapshot
+            out.append({
+                "id": k.id, "name": k.name, "enabled": k.enabled,
+                "primary": k.id == self.primary_id,
+                "present": k.lost_for(now) <= LOST_S, "tier": k.tier,
+                "state": s.state if s else "CALIBRATION",
+                "state_label": s.state_label if s else "Calibration…",
+                "vigilance": round(s.vigilance, 1) if s else 100.0,
+                "reason": s.reason if s else "",
+                "box": [k.box.x, k.box.y, k.box.w, k.box.h],
+            })
+        return out
+
+    def set_person(self, person_id: int, *, enabled: bool | None = None,
+                   name: str | None = None, primary: bool = False) -> None:
+        """Choix de l'interface : surveiller ou non une personne, la nommer, l'afficher en grand."""
+        with self._lock:
+            k = self.people.tracks.get(person_id)
+            if k is None:
+                return
+            if enabled is not None:
+                k.enabled = enabled
+            if name is not None:
+                k.label = name.strip()[:40]
+            if primary:
+                self.primary_id = person_id
+
+    def _close_people(self) -> None:
+        for track_id in list(self.people.tracks):
+            self.people.forget(track_id)
+        self.primary_id = None
+        if self._search is not None:
+            self._search.close()
+            self._search = None
+        self._last_search = -1e9
 
     # ------------------------------------------------------ journal de diagnostic
     def _diagnostic_frame(self, now: float, snap: Snapshot, face_present: bool) -> None:
@@ -354,11 +470,17 @@ class Engine:
         if self.on_camera:
             self.on_camera(state, message)
 
+    def _open_camera(self) -> cv2.VideoCapture | None:
+        """Supervision : image plus grande, pour que les visages lointains restent lisibles."""
+        if self.mode == "supervision":
+            return open_camera(self.camera, SUPERVISION_SIZE)
+        return open_camera(self.camera)
+
     def _open_with_patience(self, wait_s: float) -> cv2.VideoCapture | None:
         """Ouvre la caméra, en réessayant pendant `wait_s` (elle peut tarder à être prête)."""
         deadline = time.monotonic() + wait_s
         while True:
-            cap = open_camera(self.camera)
+            cap = self._open_camera()
             if cap is not None or time.monotonic() >= deadline or self._stop.wait(1.0):
                 return cap
 
@@ -370,7 +492,7 @@ class Engine:
         attempt = 0
         while not self._stop.wait(RECONNECT_DELAYS_S[min(attempt, len(RECONNECT_DELAYS_S) - 1)]):
             attempt += 1
-            cap = open_camera(self.camera)
+            cap = self._open_camera()
             if cap is not None:
                 self._camera_event("ok", "ok", recorder)
                 return cap
@@ -481,57 +603,65 @@ class Engine:
                 # La vidéo affichée reste l'image d'origine.
                 analysed = denoise(frame) if self.quality.denoise else frame
                 rgb = cv2.cvtColor(analysed, cv2.COLOR_BGR2RGB)
-                faces = detector.detect(rgb, int((now - t_start) * 1000))
-                face = faces[0] if faces else None
-                metrics = None
-                if face is not None:
-                    h, w = frame.shape[:2]
-                    metrics = metrics_from_face(face.landmarks, face.blendshapes, face.matrix, w / h)
-                    signals = {"eye_mediapipe": metrics.eye_closed, "eye_cnn": None,
-                               "ear": metrics.ear, "ear3d": metrics.ear3d,
-                               "mouth": metrics.mouth_open, "pitch_raw": metrics.pitch,
-                               "yaw_raw": metrics.yaw, "roll_raw": metrics.roll,
-                               "gaze_h": metrics.gaze_h, "distance_cm": metrics.distance_cm}
-                    images = (eye_images(analysed, face.landmarks)
-                              if cnn is not None or self.on_eyes is not None else [])
-                    if cnn is not None and images:
-                        p_closed = float(cnn.closed_probabilities(images).mean())
-                        signals["eye_cnn"] = p_closed
-                        metrics.eye_closed = 0.5 * metrics.eye_closed + 0.5 * p_closed
-                    signals["eye_fused"] = metrics.eye_closed
-                    self.last_signals = signals
-                    if self.on_eyes is not None:
-                        self.on_eyes(now, images, signals["eye_mediapipe"])
+                if self.mode == "supervision":
+                    # Plusieurs personnes : chacune suivie et analysée séparément (people.py).
+                    snap, face = self._people_step(now, rgb, analysed, t_start, cnn)
+                    if self.quality.due(now):
+                        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                        self.quality.update(now, gray, face.landmarks if face else None, self.fps)
                 else:
-                    self.last_signals = {}
-
-                phone = None
-                if self.use_phone and self.profile.phone_s > 0 and phones.ready():
-                    phone = phones.update(now, rgb)
-                else:
-                    phones.seen = None   # pas de résultat périmé si on réactive
-                self.phone_error = phones.error
-
-                if self.quality.due(now):
-                    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-                    self.quality.update(now, gray, face.landmarks if face else None, self.fps)
-                if metrics is not None:
-                    # Dernière mesure des verres (prise toutes les 0,5 s), pour le test guidé.
-                    self.last_signals["eye_level"] = self.quality.metrics.get("eye_level")
-                    self.last_signals["eye_spread"] = self.quality.metrics.get("eye_spread")
-                    metrics.eyes_hidden = self.quality.sunglasses
-                    metrics.eyes_degraded = self.quality.degraded
-                    if self.use_hands and hands.ready():
-                        metrics.hand_mouth = hands.update(now, rgb, face.landmarks)
+                    faces = detector.detect(rgb, int((now - t_start) * 1000))
+                    face = faces[0] if faces else None
+                    metrics = None
+                    if face is not None:
+                        h, w = frame.shape[:2]
+                        metrics = metrics_from_face(face.landmarks, face.blendshapes, face.matrix, w / h)
+                        signals = {"eye_mediapipe": metrics.eye_closed, "eye_cnn": None,
+                                   "ear": metrics.ear, "ear3d": metrics.ear3d,
+                                   "mouth": metrics.mouth_open, "pitch_raw": metrics.pitch,
+                                   "yaw_raw": metrics.yaw, "roll_raw": metrics.roll,
+                                   "gaze_h": metrics.gaze_h, "distance_cm": metrics.distance_cm}
+                        images = (eye_images(analysed, face.landmarks)
+                                  if cnn is not None or self.on_eyes is not None else [])
+                        if cnn is not None and images:
+                            p_closed = float(cnn.closed_probabilities(images).mean())
+                            signals["eye_cnn"] = p_closed
+                            metrics.eye_closed = 0.5 * metrics.eye_closed + 0.5 * p_closed
+                        signals["eye_fused"] = metrics.eye_closed
+                        self.last_signals = signals
+                        if self.on_eyes is not None:
+                            self.on_eyes(now, images, signals["eye_mediapipe"])
                     else:
-                        hands.seen = None
-                    self.last_signals["jaw"] = metrics.jaw
+                        self.last_signals = {}
 
-                snap = analyzer.update(now, metrics, len(faces), phone)
+                    phone = None
+                    if self.use_phone and self.profile.phone_s > 0 and phones.ready():
+                        phone = phones.update(now, rgb)
+                    else:
+                        phones.seen = None   # pas de résultat périmé si on réactive
+                    self.phone_error = phones.error
+
+                    if self.quality.due(now):
+                        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                        self.quality.update(now, gray, face.landmarks if face else None, self.fps)
+                    if metrics is not None:
+                        # Dernière mesure des verres (prise toutes les 0,5 s), pour le test guidé.
+                        self.last_signals["eye_level"] = self.quality.metrics.get("eye_level")
+                        self.last_signals["eye_spread"] = self.quality.metrics.get("eye_spread")
+                        metrics.eyes_hidden = self.quality.sunglasses
+                        metrics.eyes_degraded = self.quality.degraded
+                        if self.use_hands and hands.ready():
+                            metrics.hand_mouth = hands.update(now, rgb, face.landmarks)
+                        else:
+                            hands.seen = None
+                        self.last_signals["jaw"] = metrics.jaw
+
+                    snap = analyzer.update(now, metrics, len(faces), phone)
                 issue = self.quality.issue
                 snap.quality = issue.code if issue else ""
                 self.latest = snap
-                self.analyzer = analyzer
+                if self.mode != "supervision":
+                    self.analyzer = analyzer
                 dt = now - last
                 last = now
                 if dt > 0:
@@ -559,6 +689,7 @@ class Engine:
         finally:
             self.running = False
             self._close_diagnostic()
+            self._close_people()
             phones.close()
             hands.close()
             if recorder and analyzer:

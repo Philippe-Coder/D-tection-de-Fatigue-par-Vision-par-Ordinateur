@@ -43,6 +43,30 @@ Ces signaux sont combinés en un **score de vigilance de 0 à 100** et un état 
 | Étude / concentration | `etude` | signale quand l'attention quitte le support, dont le téléphone après 8 s |
 | Examen | `examen` | regard hors écran, absence, présence d'une autre personne, téléphone visible 2 s |
 
+### Plusieurs personnes (mode supervision)
+
+**Réglages → Surveillance → Personnes surveillées → Plusieurs personnes** : chaque visage visible est suivi et analysé **séparément** (salle d'étude, examen, poste de surveillance). Le changement est pris en compte au démarrage suivant de la surveillance. Par défaut, Fatigue Guard surveille une seule personne : la plus proche de la caméra.
+
+- **Indépendance** : chaque personne a sa propre calibration, ses compteurs et ses alarmes. Ce qui arrive à l'une ne touche jamais les autres.
+- **Choisir qui est surveillé** : le panneau *Personnes* de l'accueil affiche, pour chacune, son état, sa vigilance et la précision possible. Une case à cocher active ou suspend sa surveillance ; *Afficher* la met en grand sur l'accueil ; *Renommer* lui donne un nom (« Poste 3 »).
+- **Même de loin** : le détecteur de visages de MediaPipe réduit l'image à 128×128 pixels, si bien qu'un visage lointain y disparaît. Mesuré sur des scènes de vrais visages publics en 1280×720 :
+
+  | Largeur du visage | Image entière, d'un seul passage | Par tuiles, puis recadrage de chaque visage (retenu) |
+  |---|---|---|
+  | 60 px | 0 % trouvés | **93 à 100 %** |
+  | 90 px | 0 % | **100 %** |
+  | 130 px | 11 à 48 % | **97 à 100 %** |
+
+  En mode supervision, la caméra est ouverte en 1280×720. L'image est découpée en 6 tuiles qui se recouvrent, une fois par seconde, pour trouver les nouveaux visages. Chaque personne est ensuite suivie sur un recadrage de son propre visage.
+- **Précision affichée pour chaque personne** :
+  - *complète* à partir de 90 px de large ;
+  - *réduite* de 60 à 90 px : les yeux y sont lus « fermés » à tort dans 7 à 11 % des images, et le renfort par les mouvements de la tête est activé ;
+  - *trop loin pour les yeux* en dessous de 60 px.
+- **Temps de calcul partagé** : suivre une personne coûte environ 20 à 40 ms par image sur un processeur ordinaire. Les personnes sont donc analysées **à tour de rôle**, sans descendre sous environ 8 images par seconde au total. Avec beaucoup de personnes, chacune est vue quelques fois par seconde : c'est assez pour les yeux fermés longtemps, la tête qui tombe, l'absence et le regard détourné, mais pas pour compter les clignements.
+- **Une personne qui sort du champ** puis revient à la même place dans les 2 minutes retrouve son numéro et son analyse. Il n'y a **aucune reconnaissance faciale** : rien n'est conservé après la session.
+- **Alertes** : elles portent le nom de la personne (« Personne 2 — yeux fermés depuis 2,0 s »). L'alarme d'endormissement sonne, fait clignoter la vidéo et envoie une notification, mais ne couvre pas l'écran : c'est quelqu'un d'autre qui s'endort.
+- **Accord des personnes** : informez les personnes filmées et obtenez leur accord. Au travail, à l'école ou en examen, la surveillance par caméra est encadrée par la loi (RGPD en Europe). Un rappel s'affiche à l'activation du mode.
+
 ### Images difficiles : pénombre, flou, contre-jour
 
 Fatigue Guard est conçu pour fonctionner aussi bien pour toutes les couleurs de peau. Chaque règle ci-dessous a été mesurée sur 480 visages publics (FairFace), en majorité de personnes noires, avec des résultats séparés par teinte de peau mesurée. La méthode et tous les chiffres sont dans [`benchmarks/`](benchmarks/README.md).
@@ -309,6 +333,8 @@ fatigue_guard/
 ├── quality.py     qualité de l'image sans biais de teinte : bruit, contre-jour et flou relatifs,
 │                  réduction de bruit, lunettes de soleil, distance, fluidité
 ├── objects.py     téléphone (Object Detector, EfficientDet-Lite0) et main devant la bouche (Hand Landmarker)
+├── people.py      plusieurs personnes : détection par tuiles, suivi, analyse de chacune
+├── diagnostics.py journal de diagnostic (chiffres de l'usage réel, rejouables)
 ├── alerts.py      sons d'alerte (volume, boucle d'alarme)
 ├── settings.py    réglages de l'utilisateur (JSON)
 ├── storage.py     historique SQLite, bilans par jour et par heure, retours et ressentis

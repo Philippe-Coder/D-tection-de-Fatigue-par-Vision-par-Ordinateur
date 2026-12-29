@@ -365,6 +365,17 @@ def cmd_selftest(args) -> int:
             detector.close()
         return str(path)
 
+    def people_model():
+        from .people import FaceSearch, ensure_detector_model
+
+        path = ensure_detector_model()
+        search = FaceSearch()
+        try:
+            search.find(np.full((720, 1280, 3), 128, np.uint8))   # 6 tuiles, sans visage
+        finally:
+            search.close()
+        return str(path)
+
     def qt():
         from PySide6 import QtWidgets
         from PySide6 import __version__ as pyside
@@ -379,6 +390,7 @@ def cmd_selftest(args) -> int:
     check("CNN des yeux", eye_cnn)
     check("Détection du téléphone", phone_model)
     check("Détection des mains", hand_model)
+    check("Plusieurs visages", people_model)
     check("Interface", qt)
     print("Tout est en ordre." if not failures else f"{failures} problème(s) détecté(s).")
     return 0 if not failures else 1

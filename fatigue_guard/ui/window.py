@@ -129,6 +129,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._alarm_key: int | None = None
         self._alarm_test = False
         self._awake_since: float | None = None
+        self._people_refresh = 0.0
+        self._people: list[dict] = []
         self._report_session: int | None = None
 
         s = self.settings
@@ -263,6 +265,10 @@ class MainWindow(QtWidgets.QMainWindow):
         sp.test_alarm.connect(self._test_alarm)
         sp.wizard_requested.connect(self.run_wizard)
         sp.forget_requested.connect(self._forget_learning)
+        pp = self.home.people
+        pp.toggled.connect(lambda i, on: self.engine.set_person(i, enabled=on))
+        pp.selected.connect(lambda i: self.engine.set_person(i, primary=True))
+        pp.renamed.connect(lambda i, name: self.engine.set_person(i, name=name))
         sp.eyes_delete_requested.connect(self._delete_eye_images)
         self.home.feed.feedback.connect(self._on_feedback)
         self.details.feed.feedback.connect(self._on_feedback)
@@ -379,6 +385,16 @@ class MainWindow(QtWidgets.QMainWindow):
             self._refresh_learning()
             if not value:
                 self.home.report.hide()
+        elif key == "mode":
+            if value == "supervision" and self.isVisible():
+                QtWidgets.QMessageBox.information(
+                    self, "Plusieurs personnes",
+                    "Fatigue Guard va suivre chaque visage visible par la caméra.\n\n"
+                    "Informez les personnes filmées et obtenez leur accord : au travail, à "
+                    "l'école ou en examen, la surveillance par caméra est encadrée par la loi "
+                    "(RGPD en Europe).\n\nAucune image n'est enregistrée ; les personnes ne "
+                    "sont pas reconnues d'une session à l'autre.\n\nPris en compte au "
+                    "prochain démarrage de la surveillance.")
         elif key == "diagnostic_log":
             self.engine.diagnostic = value       # pris en compte dès l'image suivante
         elif key == "learn_portrait":
@@ -455,6 +471,10 @@ class MainWindow(QtWidgets.QMainWindow):
         if self._starting():
             return
         self.engine.camera = self.settings.camera
+        self.engine.mode = self.settings.mode
+        self.home.people.set_people([])
+        self.home.people.setVisible(self.settings.mode == "supervision")
+        self._people_refresh = 0.0
         self.home.report.hide()          # la question portait sur la session précédente
         self._report_session = None
         self.details.reset()
@@ -648,12 +668,22 @@ class MainWindow(QtWidgets.QMainWindow):
         color = STATE_COLORS.get(snap.state, ACCENT)
         view = describe(snap, self._profile_label())
 
+        if self.engine.mode == "supervision":
+            self._people = self.engine.people_status()
+            now_ui = time.monotonic()
+            if now_ui - self._people_refresh >= 0.5:
+                self._people_refresh = now_ui
+                self.home.people.set_people(self._people)
+        else:
+            self._people = []
         home_visible = (self.isVisible() and not self.isMinimized()
                         and self.stack.currentWidget() is self.home)
         if home_visible:
             if self.settings.show_video:
                 if face is not None and self.settings.show_landmarks:
                     self._draw_overlay(frame, face, snap, color)
+                if self.engine.mode == "supervision":
+                    self._draw_people(frame)
                 self.home.video.set_frame(frame)
             elif not self._video_placeholder:
                 self._video_placeholder = True
@@ -691,6 +721,17 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.mini.isVisible():
             self.mini.show_state(view["pill"], view["sentence"], color, view["score"])
 
+    def _draw_people(self, frame) -> None:
+        """Supervision : un cadre par personne, à la couleur de son état, avec son nom."""
+        for p in self._people:
+            if not p["present"]:
+                continue
+            x, y, w, h = (int(v) for v in p["box"])
+            col = _bgr(STATE_COLORS.get(p["state"], ACCENT) if p["enabled"] else MUTED)
+            cv2.rectangle(frame, (x, y), (x + w, y + h), col, 3 if p["primary"] else 2, cv2.LINE_AA)
+            cv2.putText(frame, p["name"], (x, max(14, y - 6)), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.5, col, 1, cv2.LINE_AA)
+
     def _draw_overlay(self, frame, face, snap, color: str) -> None:
         h, w = frame.shape[:2]
         pts = np.empty((face.landmarks.shape[0], 2), dtype=np.int32)
@@ -724,8 +765,16 @@ class MainWindow(QtWidgets.QMainWindow):
             self.home.banner.show_message(alert.message, "coffee", ACCENT,
                                           "Pause guidée de 20 s")
         overlay = False
+        supervising = self.engine.mode == "supervision"
         if alert.level == "alarm":
-            if alert.kind in SLEEP_KINDS and self.settings.fullscreen_alarm:
+            if supervising and alert.kind in SLEEP_KINDS:
+                # C'est quelqu'un d'autre qui s'endort : on alerte le surveillant
+                # (son, vidéo qui clignote, notification), sans lui couvrir l'écran.
+                self.home.video.flash_alarm(alert.message.split(" — ")[0].upper())
+                self.tray.showMessage(APP_NAME, alert.message,
+                                      QtWidgets.QSystemTrayIcon.Critical, 8000)
+                overlay = True               # notification déjà envoyée
+            elif alert.kind in SLEEP_KINDS and self.settings.fullscreen_alarm:
                 if not self.alarm.isVisible():
                     self._alarm_key = key
                 self._raise_alarm(alert.message, ask_feedback=self._alarm_key is not None)
