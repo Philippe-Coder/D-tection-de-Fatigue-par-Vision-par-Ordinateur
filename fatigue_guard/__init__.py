@@ -1,3 +1,3 @@
 """Fatigue Guard — détection de fatigue et de distraction par vision par ordinateur."""
 
-__version__ = "1.5.0"
+__version__ = "1.6.0"
