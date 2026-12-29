@@ -23,7 +23,7 @@ dist/
 Thumbs.db
 
 # Données (datasets volumineux — voir README pour la structure attendue)
-data/
+/data/
 
 # Modèles entraînés (à régénérer via train_model.py)
 models/*.h5
