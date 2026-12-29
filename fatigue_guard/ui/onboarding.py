@@ -416,8 +416,8 @@ class Onboarding(QtWidgets.QDialog):
         fl.addWidget(see)
         fl.addWidget(self.fullscreen)
         box.addWidget(SettingRow("Alarme plein écran",
-                                 "Si vous vous endormez, elle sonne jusqu'à ce que vous "
-                                 "cliquiez sur « Je suis réveillé ».", fs_ctl))
+                                 "Si vous vous endormez, elle sonne jusqu'à votre réveil : "
+                                 "elle s'arrête quand vous rouvrez les yeux.", fs_ctl))
         box.addWidget(Separator())
         self.autostart = Toggle(autostart_on)
         self.autostart.setEnabled(autostart_supported)

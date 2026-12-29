@@ -346,6 +346,8 @@ class FatigueAnalyzer:
         self._posture_kind = ""
         self._sleep_counted = False
         self._sleep_evidence = 0.0    # secondes « équivalent sommeil » accumulées
+        self._posture_frames = 0      # images dans la posture en cours…
+        self._posture_open = 0        # …dont avec les yeux nettement ouverts
         self._deep = False
         self._lost_in_posture = False
         self._pose_hist: deque[tuple[float, float, float, float]] = deque()
@@ -723,7 +725,13 @@ class FatigueAnalyzer:
             if posture_for == 0.0:
                 self._sleep_counted = False
                 self._sleep_evidence = 0.0
+                self._posture_frames = self._posture_open = 0
             else:
+                # Yeux nettement ouverts pendant la posture : relever la tête pour
+                # parler à quelqu'un, regarder un écran en hauteur… Constaté en
+                # usage réel : l'avertissement partait à tort dans ces cas.
+                self._posture_frames += 1
+                self._posture_open += int(not blind and eye < self.base_eye + 0.12)
                 if deep and not self._is_moving():
                     # On accumule des « secondes de sommeil probable ». Les yeux
                     # sont mal lisibles sous ces angles : ils accélèrent ou
@@ -737,7 +745,11 @@ class FatigueAnalyzer:
                     else:
                         rate = 1.0                  # illisibles
                     self._sleep_evidence += dt * rate
-                if posture_for >= p.posture_s * (0.6 if deep else 1.0):
+                eyes_open = self._posture_open >= 0.5 * self._posture_frames
+                # Avertissement seulement si cela ressemble à un affaissement : yeux
+                # pas nettement ouverts, ou posture franche et tête immobile.
+                looks_asleep = not eyes_open or (deep and not self._is_moving())
+                if posture_for >= p.posture_s * (0.6 if deep else 1.0) and looks_asleep:
                     label = POSTURE_LABELS[self._posture_kind]
                     distracted = True
                     reason = label

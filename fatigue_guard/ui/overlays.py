@@ -19,10 +19,12 @@ ALARM_FAINT = "#8A7A80"
 
 
 class AlarmOverlay(QtWidgets.QWidget):
-    """Alarme plein écran, au-dessus de tout, qui sonne jusqu'à être acquittée.
+    """Alarme plein écran, au-dessus de tout, qui sonne jusqu'au réveil.
 
-    Elle ne se ferme pas toute seule : une personne qui s'endort ne doit pas
-    voir l'alarme disparaître parce qu'elle a bougé la tête une seconde.
+    Elle s'arrête sur « Je suis réveillé », ou d'elle-même quand la fenêtre
+    principale constate le réveil : yeux rouverts en continu 3 s (réglage
+    « Arrêter l'alarme au réveil », voir window._check_awake). Un mouvement de
+    tête ou un battement de paupières ne suffit jamais à la couper.
     Au bout de 10 s sans réaction, le son passe à une sirène plus forte.
     """
 
@@ -102,10 +104,11 @@ class AlarmOverlay(QtWidgets.QWidget):
         self.false_btn.clicked.connect(self._false_alarm)
         self.false_btn.hide()
         lay.addWidget(self.false_btn, 0, Qt.AlignHCenter)
-        hint = label("Entrée ou Espace : je suis réveillé")
-        hint.setAlignment(Qt.AlignCenter)
-        hint.setStyleSheet(f"font-size: 12px; color: {ALARM_FAINT};")
-        lay.addWidget(hint)
+        self.hint = label("Entrée ou Espace : je suis réveillé")
+        self.hint.setAlignment(Qt.AlignCenter)
+        self.hint.setStyleSheet(f"font-size: 12px; color: {ALARM_FAINT};")
+        lay.addWidget(self.hint)
+        self._auto_stop = False
 
         row = QtWidgets.QHBoxLayout()
         row.addStretch(1)
@@ -119,9 +122,12 @@ class AlarmOverlay(QtWidgets.QWidget):
 
     # ----------------------------------------------------------------- API
     def raise_alarm(self, message: str, *, sound_on: bool, volume: str, pause_min: int,
-                    ask_feedback: bool = False) -> None:
+                    ask_feedback: bool = False, auto_stop: bool = False) -> None:
         self.message.setText(message)
         self.false_btn.setVisible(ask_feedback)
+        self._auto_stop = auto_stop
+        if not self.isVisible():
+            self.set_awake_progress(None)
         self.pause_btn.setText(f"Je fais une pause ({pause_min} min)")
         if self.isVisible():
             return
@@ -144,6 +150,16 @@ class AlarmOverlay(QtWidgets.QWidget):
         self._timer.stop()
         sound.stop()
         self.hide()
+
+    def set_awake_progress(self, fraction: float | None) -> None:
+        """Réveil en cours de constat (yeux rouverts) : fraction des 3 s, None = rien."""
+        if fraction is None:
+            self.hint.setText("Gardez les yeux ouverts 3 s pour arrêter l'alarme, ou appuyez "
+                              "sur Entrée" if self._auto_stop else
+                              "Entrée ou Espace : je suis réveillé")
+        else:
+            left = max(0.0, 3.0 * (1.0 - fraction))
+            self.hint.setText(f"Yeux ouverts : arrêt de l'alarme dans {left:.0f} s…")
 
     # ------------------------------------------------------------ interne
     def _acknowledge(self) -> None:

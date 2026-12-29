@@ -34,6 +34,8 @@ from .widgets import fmt_duration, label
 SLEEP_KINDS = ("microsleep", "sleep_posture", "sleep_lost", "drowsy", "nodding")
 NO_FEEDBACK_KINDS = ("break",)          # rappels, pas des détections : rien à juger
 REPORT_MIN_SESSION_S = 600              # ressenti demandé après 10 min de surveillance
+AWAKE_S = 3.0                           # yeux rouverts si longtemps : l'alarme s'arrête seule
+AWAKE_EYE_OPEN = 0.6                    # ouverture minimale des yeux pour « rouverts »
 FEEDBACK_KEPT = 200                     # alertes encore « jugeables » gardées en mémoire
 NOTIFY_MIN_LEVEL = {"toutes": 0, "importantes": 1, "alarmes": 2}
 LEVEL_RANK = {"info": 0, "warn": 1, "alarm": 2}
@@ -125,6 +127,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._feedback_seq = 0
         self._feedback_items: dict[int, tuple] = {}
         self._alarm_key: int | None = None
+        self._alarm_test = False
+        self._awake_since: float | None = None
         self._report_session: int | None = None
 
         s = self.settings
@@ -136,6 +140,7 @@ class MainWindow(QtWidgets.QMainWindow):
                              on_camera=self.camera_event.emit)
         self.engine.volume = s.volume
         self.engine.use_portrait = s.learn_portrait
+        self.engine.diagnostic = s.diagnostic_log
         if s.learn_feedback:
             self.engine.set_tunings(all_tunings())
         self.frame_ready.connect(self._consume, Qt.QueuedConnection)
@@ -245,7 +250,7 @@ class MainWindow(QtWidgets.QMainWindow):
         h = self.home
         h.toggle_clicked.connect(self.toggle)
         h.pause_clicked.connect(lambda: self.pause())
-        h.recalibrate_clicked.connect(self.engine.recalibrate)
+        h.recalibrate_clicked.connect(self._recalibrate)
         h.video_toggled.connect(lambda on: self._setting_changed("show_video", on, sync=True))
         h.mini_clicked.connect(self._toggle_mini)
         h.see_alerts.connect(lambda: self.go(1))
@@ -264,8 +269,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.home.report.answered.connect(self._on_self_report)
         self._refresh_learning()
 
+    def _recalibrate(self) -> None:
+        self.engine.diagnostic_event("recalibrage demandé")
+        self.engine.recalibrate()
+
     def _test_alarm(self) -> None:
-        self._raise_alarm("Ceci est un test : voici ce qui s'affichera si vous vous endormez.")
+        self._raise_alarm("Ceci est un test : voici ce qui s'affichera si vous vous endormez.",
+                          test=True)
 
     def _system_scheme_changed(self, *_args) -> None:
         if self.settings.theme == "systeme":
@@ -369,6 +379,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self._refresh_learning()
             if not value:
                 self.home.report.hide()
+        elif key == "diagnostic_log":
+            self.engine.diagnostic = value       # pris en compte dès l'image suivante
         elif key == "learn_portrait":
             self.engine.use_portrait = value     # pris en compte à la prochaine session
             self._refresh_learning()
@@ -446,6 +458,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.home.report.hide()          # la question portait sur la session précédente
         self._report_session = None
         self.details.reset()
+        # Les alertes affichées sont celles de la session en cours : celles d'avant
+        # restent dans l'Historique (constaté : « 5 bâillements » d'une session
+        # passée s'affichait au début d'une nouvelle, compteur à 0).
+        self.home.feed.clear()
+        self._feedback_items.clear()
         self.home.reset_quality()
         self.home.set_camera("ok", "")
         self._quality_notified.clear()
@@ -522,6 +539,10 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         alert, profile_key = item
         storage.add_feedback(profile_key, alert.kind, alert.level, verdict, alert.data)
+        # Daté à l'instant de l'alerte : le retour se cale exactement sur les mesures.
+        self.engine.diagnostic_event(
+            f"retour {'« c était juste »' if verdict else '« fausse alerte »'} : {alert.kind} "
+            f"— {alert.message}", at=alert.t or None)
         before = self.engine.tunings.get(profile_key, {})
         self._refresh_learning()
         changed = self.engine.tunings.get(profile_key, {}) != before
@@ -657,6 +678,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         for alert in alerts:
             self._add_alert(alert)
+        self._check_awake(snap)
         self._set_tray(snap.state)
         self.side_state.setText(f"● {view['pill']}")
         style(self.side_state, "color: {fg};", fg=color)
@@ -721,10 +743,45 @@ class MainWindow(QtWidgets.QMainWindow):
             self._last_tray_kind = alert.kind
             self.tray.showMessage(APP_NAME, alert.message, icon, 6000)
 
-    def _raise_alarm(self, message: str, ask_feedback: bool = False) -> None:
+    def _raise_alarm(self, message: str, ask_feedback: bool = False, test: bool = False) -> None:
+        if not self.alarm.isVisible():
+            self._alarm_test = test
+            self._awake_since = None
         self.alarm.raise_alarm(message, sound_on=self.settings.sound and self._sound_allowed,
                                volume=self.settings.volume, pause_min=self.settings.pause_min,
-                               ask_feedback=ask_feedback)
+                               ask_feedback=ask_feedback,
+                               auto_stop=self.settings.alarm_auto_stop and not self._alarm_test)
+
+    def _check_awake(self, snap) -> None:
+        """Arrête l'alarme quand la personne s'est réveillée : yeux rouverts AWAKE_S secondes.
+
+        Visage présent, plus aucun signe d'endormissement en cours, yeux ouverts
+        (ou invisibles derrière des lunettes, la tête alors seule juge). Un
+        battement de paupières ne suffit pas ; si les yeux se referment ensuite,
+        l'analyse redonne l'alarme dans les 2,5 s.
+        """
+        if (not self.alarm.isVisible() or self._alarm_test
+                or not self.settings.alarm_auto_stop):
+            self._awake_since = None
+            return
+        awake = (snap.face_present and not snap.alarm and snap.eyes_closed_s == 0.0
+                 and (snap.eyes_hidden or snap.eye_open >= AWAKE_EYE_OPEN))
+        now = time.monotonic()
+        if not awake:
+            self._awake_since = None
+            self.alarm.set_awake_progress(None)
+            return
+        if self._awake_since is None:
+            self._awake_since = now
+        held = now - self._awake_since
+        self.alarm.set_awake_progress(min(1.0, held / AWAKE_S))
+        if held >= AWAKE_S:
+            self._awake_since = None
+            self.alarm.dismiss()
+            self.engine.diagnostic_event("alarme arrêtée au réveil (yeux rouverts)")
+            text = "Réveil constaté : l'alarme s'est arrêtée. Faites une vraie pause."
+            self.home.banner.show_message(text, "coffee", WARN)
+            self.tray.showMessage(APP_NAME, text, QtWidgets.QSystemTrayIcon.Warning, 6000)
 
     def _banner_action(self) -> None:
         self.eye_break()

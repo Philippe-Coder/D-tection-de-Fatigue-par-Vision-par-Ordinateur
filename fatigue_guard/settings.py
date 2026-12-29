@@ -36,6 +36,8 @@ class Settings:
     detect_phone: bool = True          # repérer un téléphone en main (selon le profil)
     learn_feedback: bool = True        # retours sur les alertes et ajustements appris
     learn_portrait: bool = True        # repères personnels appris d'une session à l'autre
+    diagnostic_log: bool = False       # journal de diagnostic : chiffres de l'usage réel
+    alarm_auto_stop: bool = True       # l'alarme s'arrête quand on rouvre les yeux
     pause_min: int = 15                # durée du bouton « Pause »
     theme: str = "systeme"             # systeme | sombre | clair
     onboarded: bool = False            # assistant de premier lancement terminé

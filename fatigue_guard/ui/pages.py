@@ -472,6 +472,7 @@ class DetailsPage(Page):
 
     def reset(self) -> None:
         self.spark.clear()
+        self.feed.clear()          # nouvelle session : pas d'alertes d'une session passée
         for t in self._tiles:
             t.set("—", FAINT)
 
@@ -758,12 +759,18 @@ class SettingsPage(Page):
         sec.body.addWidget(Separator())
         self.fullscreen = self._toggle(
             sec, "fullscreen_alarm", "Alarme plein écran",
-            "En cas d'endormissement, une alarme couvre l'écran et sonne jusqu'à ce que vous "
-            "cliquiez sur « Je suis réveillé ». Elle devient plus forte après 10 s.")
+            "En cas d'endormissement, une alarme couvre l'écran et sonne jusqu'à votre réveil "
+            "(yeux rouverts, ou clic sur « Je suis réveillé »). Elle devient plus forte après 10 s.")
         test = QtWidgets.QPushButton("Tester l'alarme")
         test.setCursor(Qt.PointingHandCursor)
         test.clicked.connect(self.test_alarm)
         self._row(sec, "", "", test).layout().setContentsMargins(0, 0, 0, 6)
+        sec.body.addWidget(Separator())
+        self.auto_stop = self._toggle(
+            sec, "alarm_auto_stop", "Arrêter l'alarme au réveil",
+            "L'alarme s'arrête d'elle-même quand vous rouvrez les yeux et les gardez ouverts "
+            "3 s, sans cliquer (indispensable au volant). Si vos yeux se referment, elle "
+            "repart. Désactivé : il faut cliquer sur « Je suis réveillé ».")
         sec.body.addWidget(Separator())
         self.notify = self._combo(sec, "notify", "Notifications Windows",
                                   "Quand la fenêtre est cachée ou réduite.",
@@ -797,6 +804,14 @@ class SettingsPage(Page):
                   "guidé, de petites images de vos yeux (32×32, niveaux de gris) sont gardées sur "
                   "ce PC. Fatigue Guard apprend alors à reconnaître vos yeux, et n'adopte ce "
                   "modèle que s'il fait mieux que le modèle général.", self.eyes_delete)
+        sec.body.addWidget(Separator())
+        self.diagnostic = self._toggle(
+            sec, "diagnostic_log", "Journal de diagnostic",
+            "Enregistre pendant la surveillance uniquement des chiffres (angles de la tête, "
+            "lecture des yeux et de la bouche, qualité de l'image, alertes et vos retours), "
+            "jamais d'image, dans le dossier « diagnostics » des données locales. Sert à "
+            "corriger les fausses alertes sur votre usage réel. Les 20 derniers journaux "
+            "sont gardés.")
         sec.body.addWidget(Separator())
         self.learned = label("", "small", wrap=True)
         self.learned.setTextFormat(Qt.PlainText)
@@ -935,6 +950,8 @@ class SettingsPage(Page):
             self.detect_phone.setChecked(s.detect_phone)
             self.learn.setChecked(s.learn_feedback)
             self.portrait.setChecked(s.learn_portrait)
+            self.diagnostic.setChecked(s.diagnostic_log)
+            self.auto_stop.setChecked(s.alarm_auto_stop)
             self.sound.setChecked(s.sound)
             self.volume.setCurrentIndex(max(0, self.volume.findData(s.volume)))
             self.fullscreen.setChecked(s.fullscreen_alarm)

@@ -208,6 +208,9 @@ class Engine:
         self.on_camera = on_camera
         self.camera_state = "ok"
         self.camera_message = ""
+        # Journal de diagnostic (diagnostics.py) : chiffres seulement, activable en cours de route.
+        self.diagnostic = False
+        self._diag = None
 
         self.latest = Snapshot(profile=self.profile.key)
         self.last_signals: dict = {}   # signaux bruts de la dernière image (diagnostic)
@@ -293,6 +296,46 @@ class Engine:
         old = Portrait.from_dict(storage.get_portrait(self.portrait_key))
         storage.save_portrait(self.portrait_key, merge(old, summary).to_dict())
 
+    # ------------------------------------------------------ journal de diagnostic
+    def _diagnostic_frame(self, now: float, snap: Snapshot, face_present: bool) -> None:
+        """Une ligne de chiffres par image, si le journal est activé (jamais d'image)."""
+        if not self.diagnostic:
+            self._close_diagnostic()
+            return
+        try:
+            if self._diag is None:
+                from .diagnostics import DiagnosticLog
+                from . import __version__
+
+                self._diag = DiagnosticLog(header=(
+                    f"début · version {__version__} · profil {self.profile.key} · caméra "
+                    f"{self.camera} · {'CNN' + (' personnel' if self.cnn_personal else '') if self.cnn_active else 'MediaPipe seul'}"))
+            issue = self.quality.issue
+            self._diag.frame(now, snap, self.last_signals, face_present,
+                             profile=self.profile.key, quality=issue.code if issue else "",
+                             denoise=self.quality.denoise, degraded=self.quality.degraded,
+                             fps=self.fps)
+        except OSError:
+            self.diagnostic = False      # disque plein, droits… : la surveillance continue
+            self._close_diagnostic()
+
+    def diagnostic_event(self, text: str, at: float | None = None) -> None:
+        """Note un événement de l'interface (retour sur une alerte, recalibrage…).
+
+        `at` : instant (horloge du moteur, time.monotonic) auquel le dater.
+        """
+        diag = self._diag
+        if diag is not None:
+            try:
+                diag.event(text, at)
+            except (OSError, ValueError):
+                pass
+
+    def _close_diagnostic(self) -> None:
+        diag, self._diag = self._diag, None
+        if diag is not None:
+            diag.close()
+
     # ---------------------------------------------------------------- caméra
     def _camera_event(self, state: str, reason: str, recorder=None) -> None:
         """Change l'état de la caméra, prévient l'interface et les extensions."""
@@ -307,6 +350,7 @@ class Engine:
             recorder.add_events([Alert(kind, level, message)])
         if self.sound_enabled and state != "ok":
             sound.play("warn", self.volume)
+        self.diagnostic_event(f"caméra {state} : {message}")
         if self.on_camera:
             self.on_camera(state, message)
 
@@ -493,6 +537,8 @@ class Engine:
                 if dt > 0:
                     self.fps = 0.9 * self.fps + 0.1 / dt if self.fps else 1.0 / dt
 
+                self._diagnostic_frame(now, snap, face is not None)
+
                 if snap.alerts:
                     for a in snap.alerts:
                         self._alert_seq += 1
@@ -512,6 +558,7 @@ class Engine:
                 self.on_error(str(exc))
         finally:
             self.running = False
+            self._close_diagnostic()
             phones.close()
             hands.close()
             if recorder and analyzer:

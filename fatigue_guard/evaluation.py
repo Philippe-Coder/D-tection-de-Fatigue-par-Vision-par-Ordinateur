@@ -344,6 +344,8 @@ def replay_rows(path: Path, profile: str = "etude", fusion=None) -> list[dict]:
     step, yawns = None, 0
     with open(path, encoding="utf-8", newline="") as f:
         for row in csv.DictReader(f):
+            if row.get("event"):
+                continue        # journal de diagnostic : ligne d'événement, sans mesure
             if row["step"] != step:
                 step, yawns = row["step"], analyzer.total_yawns
             metrics = None

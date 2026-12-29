@@ -3,7 +3,7 @@
 Fatigue Guard surveille votre visage avec la webcam et vous alerte quand vous vous endormez, que vous fatiguez ou que votre attention décroche. Tout le traitement se fait sur votre machine : **aucune image n'est envoyée**, et aucune n'est enregistrée, sauf si vous activez vous-même le modèle des yeux personnel (facultatif, voir plus bas).
 
 - Tableau de bord graphique moderne : accueil centré sur votre état, détails en temps réel, historique, réglages
-- Alarme plein écran en cas d'endormissement, qui sonne jusqu'à ce que vous cliquiez sur « Je suis réveillé »
+- Alarme plein écran en cas d'endormissement, qui sonne jusqu'à votre réveil : elle s'arrête quand vous rouvrez les yeux, ou sur « Je suis réveillé »
 - Mini-fenêtre flottante, pause programmée, pause guidée 20-20-20, mode discret sans vidéo
 - Mode terminal et mode discret dans la zone de notification
 - Extension VS Code qui affiche votre vigilance dans la barre d'état
@@ -78,6 +78,14 @@ Sous chaque alerte, deux liens : **Fausse alerte** et **C'était juste**. Après
   - les profils **Conduite** et **Examen** sont verrouillés.
 - **Ressenti en fin de session** : après au moins 10 minutes de surveillance, l'accueil demande, facultativement, comment vous vous sentiez. Il s'agit de l'échelle de somnolence de Karolinska. Si vous vous êtes dit somnolent au moins 3 fois alors que le score de fatigue restait bas, le score devient plus sensible pour vous (×1,3 au plus). Se dire en forme ne le rend jamais moins sensible.
 - **Voir et oublier** : **Réglages → Apprentissage** liste ce qui a été appris (« Regard détourné (tête tournée) (bureau) : 28° → 34.2° · 8 retours (6 fausses) »). Le bouton **Tout oublier** efface tout, repères personnels compris. En ligne de commande : `fatigue-guard learn` et `fatigue-guard learn reset`. Les retours sont dans `~/.fatigue_guard/history.db` (tables `feedback` et `self_reports`).
+
+### Journal de diagnostic
+
+Pour corriger les fausses alertes sur **votre** usage réel (votre caméra, votre façon de vous asseoir, les gens autour de vous), activez **Réglages → Apprentissage → Journal de diagnostic**. Il est désactivé par défaut.
+
+- **Pendant la surveillance**, chaque image analysée donne une ligne de **chiffres** : angles de la tête, lecture des yeux et de la bouche, qualité de l'image, état et alertes. Vos clics *Fausse alerte* / *C'était juste* y sont notés à l'instant de l'alerte, ainsi que les recalibrages, les coupures de caméra et les arrêts de l'alarme au réveil. **Aucune image n'est enregistrée.**
+- **Fichiers** : `~/.fatigue_guard/diagnostics/diagnostic_<date>.csv`, environ 15 Mo par heure. Les 20 derniers sont gardés.
+- **Usage** : un journal se rejoue tel quel dans l'analyse. On voit ainsi pourquoi une alerte s'est déclenchée, et l'on vérifie qu'une correction la supprime sur vos vraies données, sans refaire la scène devant la caméra.
 
 ### Repères personnels
 
@@ -192,7 +200,7 @@ Un assistant de cinq étapes vous accueille : présentation, choix de votre usag
 
 Raccourcis : `Ctrl+1` à `Ctrl+4` pour changer de page.
 
-- **Alarme plein écran** : quand vous vous endormez (yeux fermés, tête qui tombe ou basculée), une alarme couvre l'écran et sonne en boucle jusqu'à ce que vous cliquiez sur *Je suis réveillé* (ou appuyiez sur Entrée). Sans réaction au bout de 10 s, elle passe à une sirène plus forte. Les simples distractions ne déclenchent qu'une notification. Le bouton *Tester l'alarme* des réglages permet de la voir.
+- **Alarme plein écran** : quand vous vous endormez (yeux fermés, tête qui tombe ou basculée), une alarme couvre l'écran et sonne en boucle jusqu'à votre réveil. Elle s'arrête d'elle-même quand vous **rouvrez les yeux et les gardez ouverts 3 s** (un compte à rebours s'affiche), indispensable au volant. Un battement de paupières ne suffit pas, et si vos yeux se referment, elle repart dans les 2,5 s. Vous pouvez aussi cliquer sur *Je suis réveillé* ou appuyer sur Entrée. Le réglage *Arrêter l'alarme au réveil* permet d'exiger le clic. Sans réaction au bout de 10 s, elle passe à une sirène plus forte. Les simples distractions ne déclenchent qu'une notification. Le bouton *Tester l'alarme* des réglages permet de la voir.
 - **Pause** : arrête la caméra pendant 15 min (durée réglable) et relance la surveillance toute seule.
 - **Pause guidée 20-20-20** : proposée quand vous travaillez depuis longtemps ; 20 s à regarder au loin, avec compte à rebours.
 - **Mini-fenêtre** : petite fenêtre toujours visible, déplaçable, avec votre score et votre état.

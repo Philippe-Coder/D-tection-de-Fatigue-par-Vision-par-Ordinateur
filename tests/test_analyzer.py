@@ -181,12 +181,16 @@ ALL_PROFILES = ["bureau", "ecran", "etude", "examen", "conduite"]
 @pytest.mark.parametrize("pose, kind", DEEP_POSES)
 @pytest.mark.parametrize("profile", ALL_PROFILES)
 def test_deep_posture_eyes_open_warns_fast_and_alarms_late(profile, pose, kind):
-    """Tête franchement en arrière ou sur l'épaule, yeux nettement ouverts."""
+    """Tête franchement en arrière ou sur l'épaule, yeux nettement ouverts.
+
+    Yeux ouverts, l'avertissement attend en plus que la tête soit immobile
+    (mesuré : 1,9 s en conduite) : sinon, c'est quelqu'un qui relève la tête.
+    """
     sim = Sim(profile).calibrate()
     limit = PROFILES[profile].posture_s
     sim.run(0.6 * limit - 0.4, **pose)
     assert kind not in sim.kinds()
-    sim.run(0.8, **pose)
+    sim.run(max(0.8, 2.2 - (0.6 * limit - 0.4)), **pose)
     assert kind in sim.kinds()
     sim.run(limit, **pose)
     assert "sleep_posture" not in sim.kinds()      # regarder le plafond un instant
@@ -250,12 +254,31 @@ def test_head_back_with_eyes_closed_alarms_at_microsleep_delay():
 
 
 def test_slight_tilt_while_reading_never_alarms():
-    """Tête appuyée sur la main, immobile : un avertissement au plus, pas d'alarme."""
+    """Tête appuyée sur la main, yeux ouverts : ni avertissement, ni alarme."""
     sim = Sim("bureau").calibrate()
     sim.run(60, roll=24)
-    assert "head_tilt" in sim.kinds()
+    assert "head_tilt" not in sim.kinds()
     assert "sleep_posture" not in sim.kinds()
     assert not any(a.level == "alarm" for a in sim.alerts)
+
+
+def test_looking_up_at_someone_with_open_eyes_is_not_a_posture():
+    """Cas réel : caméra du portable en bas, on relève la tête pour parler à quelqu'un."""
+    sim = Sim("bureau").calibrate()
+    for i in range(int(20 * FPS)):
+        pitch = -24 + 4 * np.sin(i / FPS * 2.0)        # tête relevée, qui bouge en parlant
+        sim.snap = sim.an.update(sim.t, face(pitch=pitch, yaw=6 * np.sin(i / FPS)), 1)
+        sim.alerts.extend(sim.snap.alerts)
+        sim.t += DT
+    assert "head_back" not in sim.kinds()
+    assert not any(a.level == "alarm" for a in sim.alerts)
+
+
+def test_head_back_with_drooping_eyes_still_warns():
+    """Tête en arrière, yeux mi-clos : là, c'est bien un affaissement."""
+    sim = Sim("bureau").calibrate()
+    sim.run(PROFILES["bureau"].posture_s + 1.0, pitch=-22, eye=0.38)
+    assert "head_back" in sim.kinds()
 
 
 def test_moving_head_in_deep_posture_is_not_sleep():
@@ -270,10 +293,10 @@ def test_moving_head_in_deep_posture_is_not_sleep():
 
 
 def test_slightly_reclined_never_alarms():
-    """Adossé à sa chaise, tête un peu en arrière : jamais d'alarme."""
+    """Adossé à sa chaise, tête un peu en arrière, yeux ouverts : rien à signaler."""
     sim = Sim("bureau").calibrate()
     sim.run(90, pitch=-22)
-    assert "head_back" in sim.kinds()
+    assert "head_back" not in sim.kinds()
     assert not any(a.level == "alarm" for a in sim.alerts)
 
 
