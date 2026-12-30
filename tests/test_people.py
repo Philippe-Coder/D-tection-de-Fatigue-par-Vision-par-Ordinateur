@@ -61,6 +61,21 @@ def test_tile_duplicates_are_merged_and_limits_respected():
     assert len(tr.tracks) == 2
 
 
+def test_bundled_small_model_is_used_without_download(tmp_path, monkeypatch):
+    """Régression (v1.7.0) : le modèle de détection (230 Ko), livré avec l'application,
+    était ignoré par un seuil de 1 Mo et retéléchargé au premier usage."""
+    from fatigue_guard import detector
+
+    bundled = tmp_path / "livres"
+    bundled.mkdir()
+    (bundled / people.DETECTOR_MODEL_NAME).write_bytes(b"\0" * 229_746)
+    monkeypatch.setattr(detector, "PROJECT_MODELS", bundled)
+    monkeypatch.setattr(detector, "MODEL_DIR", tmp_path / "telecharges")
+    monkeypatch.setattr(detector.urllib.request, "urlretrieve",
+                        lambda *a: pytest.fail("téléchargement inutile"))
+    assert people.ensure_detector_model() == bundled / people.DETECTOR_MODEL_NAME
+
+
 def test_crop_coordinates_map_back_to_the_frame():
     box = Box(400, 300, 100, 100)
     crop = people.crop_box(box, 1280, 720)

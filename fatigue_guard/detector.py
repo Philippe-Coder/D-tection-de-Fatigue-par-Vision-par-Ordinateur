@@ -10,6 +10,7 @@ import numpy as np
 from .config import FACE_MODEL_URL, MODEL_DIR, PROJECT_MODELS
 
 FACE_MODEL_NAME = "face_landmarker.task"
+MIN_MODEL_BYTES = 100_000
 
 
 @dataclass
@@ -27,7 +28,10 @@ class Face:
 def ensure_model(name: str, url: str, label: str, progress=None) -> Path:
     """Modèle livré avec l'application, sinon déjà téléchargé, sinon téléchargé maintenant."""
     for path in (PROJECT_MODELS / name, MODEL_DIR / name):
-        if path.exists() and path.stat().st_size > 1_000_000:
+        # Le plus petit modèle utilisé (détection des visages) fait 230 Ko. Un
+        # téléchargement interrompu ne laisse qu'un fichier .part : un fichier au
+        # nom final est complet. (Le seuil de 1 Mo écartait à tort ce modèle livré.)
+        if path.exists() and path.stat().st_size > MIN_MODEL_BYTES:
             return path
     path = MODEL_DIR / name
     MODEL_DIR.mkdir(parents=True, exist_ok=True)
